@@ -1,0 +1,12 @@
+{
+  "name": "harness-orchestrator",
+  "displayName": "Harness Orchestrator & Elite Subagents",
+  "version": "1.0.0",
+  "description": "Arquitetura de orquestração com preservação máxima de tokens: regras always-on para planejamento e delegação inteligente + 5 subagentes especialistas (context-mapper, code-implementer, test-engineer, code-reviewer, security-auditor) e playbook de workflows.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Mapeie a arquitetura deste projeto usando o context-mapper sem poluir o contexto principal",
+    "Planeje e orquestre a implementação desta feature delegando aos subagentes e revisando com code-reviewer",
+    "Execute uma auditoria paralela nos módulos usando run_workflow com o security-auditor"
+  ]
+}
