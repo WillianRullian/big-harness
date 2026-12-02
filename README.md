@@ -123,3 +123,28 @@ Dentro do clone do repositório:
 git pull origin main
 ```
 Em seguida, re-execute `.\scripts\install.ps1` (Windows) ou `bash ./scripts/install.sh` (macOS/Linux).
+
+---
+
+## Fluxo de Evolução e Versionamento (Workspace Antigravity)
+
+Para evoluir suas skills, subagentes e o Agent Monitor continuamente:
+
+1. **Abra este diretório como Workspace/Projeto ativo** no Antigravity (ou no VS Code):
+   - A regra [`AGENTS.md`](./AGENTS.md) é carregada automaticamente para orientar edições e commits.
+   - O hook nativo [`.agents/hooks.json`](./.agents/hooks.json) valida o repositório automaticamente antes de qualquer `git commit` executado pelo agente (100% em Node.js).
+2. **Validação manual a qualquer momento**:
+   ```bash
+   node ./scripts/validate.mjs
+   ```
+3. **Puxar alterações feitas direto em `$HOME/.gemini/config/` para o repositório**:
+   - Windows: `.\scripts\sync-from-local.ps1`
+   - macOS/Linux: `bash ./scripts/sync-from-local.sh`
+4. **Aplicar edições do repositório no ambiente local**:
+   - Windows: `.\scripts\install.ps1`
+   - macOS/Linux: `bash ./scripts/install.sh`
+5. **Hook Git tradicional opcional (terminais externos / macOS / Linux)**:
+   ```bash
+   git config core.hooksPath .githooks
+   ```
+   *(No Windows dentro do sandbox do Antigravity, mantenha `core.hooksPath` desativado e confie no gate nativo `.agents/hooks.json`, pois hooks MSYS2/Git Bash são bloqueados pelo AppContainer sandbox.)*
