@@ -1,0 +1,6 @@
+{
+  "name": "agent_monitor",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Real-time Agent & Token Telemetry Monitor sidecar"
+}

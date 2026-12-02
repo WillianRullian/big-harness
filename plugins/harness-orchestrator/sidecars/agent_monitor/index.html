@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent &amp; Token Monitor</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="header-top">
+        <div class="title-wrap">
+          <h1 class="title">Agent Monitor</h1>
+          <span id="live-pill" class="live-pill standby" role="status" aria-live="polite">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="live-text">Standby</span>
+          </span>
+        </div>
+        <select id="conv-select" class="conv-select" aria-label="Selecionar sessão"></select>
+      </div>
+      <div class="header-meta">
+        <span id="subtitle" class="meta-text">Carregando telemetria…</span>
+        <span id="hooks-badge" class="meta-pill">Hooks: —</span>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="kpi-grid" aria-label="Resumo de consumo e desempenho">
+        <article class="kpi-card kpi-wide">
+          <div class="kpi-row">
+            <span class="kpi-label">Total Utilizado</span>
+            <span id="kpi-net" class="kpi-chip">Líquido: 0</span>
+          </div>
+          <strong id="kpi-total" class="kpi-value">0</strong>
+          <div class="mix-bar" role="img" aria-label="Proporção entre cache, input novo e output">
+            <span id="bar-cache" class="mix-seg mix-cache" style="width: 0%"></span>
+            <span id="bar-input" class="mix-seg mix-input" style="width: 0%"></span>
+            <span id="bar-output" class="mix-seg mix-output" style="width: 0%"></span>
+          </div>
+          <div class="mix-legend">
+            <span class="legend-item"><i class="swatch swatch-cache" aria-hidden="true"></i><span id="legend-cache">Cache 0</span></span>
+            <span class="legend-item"><i class="swatch swatch-input" aria-hidden="true"></i><span id="legend-input">In 0</span></span>
+            <span class="legend-item"><i class="swatch swatch-output" aria-hidden="true"></i><span id="legend-output">Out 0</span></span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <span class="kpi-label">Velocidade (Output)</span>
+          <strong id="kpi-toksec" class="kpi-value">0 tok/s</strong>
+          <span id="kpi-toksec-sub" class="kpi-sub">Último: — · Ctx: —</span>
+        </article>
+
+        <article class="kpi-card">
+          <span class="kpi-label">Eficiência de Cache</span>
+          <strong id="kpi-cache" class="kpi-value">0%</strong>
+          <span id="kpi-cache-sub" class="kpi-sub">0 reaproveitados</span>
+        </article>
+
+        <article class="kpi-card">
+          <span class="kpi-label">Agentes Ativos</span>
+          <strong id="kpi-active" class="kpi-value">0 / 0</strong>
+          <span id="kpi-active-sub" class="kpi-sub">0 atuaram na sessão</span>
+        </article>
+      </section>
+
+      <nav class="tabs" role="tablist" aria-label="Visualizações do monitor">
+        <button
+          type="button"
+          role="tab"
+          id="tabbtn-agents"
+          class="tab active"
+          aria-controls="tab-agents"
+          aria-selected="true"
+          data-tab="agents"
+        >
+          Agentes <span id="tab-count-agents" class="tab-count">0</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tabbtn-turns"
+          class="tab"
+          aria-controls="tab-turns"
+          aria-selected="false"
+          tabindex="-1"
+          data-tab="turns"
+        >
+          Turnos <span id="tab-count-turns" class="tab-count">0</span>
+        </button>
+      </nav>
+
+      <section id="tab-agents" class="tab-panel active" role="tabpanel" aria-labelledby="tabbtn-agents">
+        <div id="agents-active-section" class="section-block">
+          <h2 class="section-title">Em atividade ou utilizados nesta sessão</h2>
+          <div id="agents-active-list" class="card-list"></div>
+        </div>
+
+        <div id="agents-standby-section" class="section-block">
+          <h2 class="section-title">Em espera (Standby)</h2>
+          <div id="agents-standby-list" class="standby-list"></div>
+        </div>
+
+        <p id="agents-empty" class="empty-msg hidden">Nenhum agente encontrado ainda.</p>
+      </section>
+
+      <section id="tab-turns" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-turns" hidden>
+        <div id="turns-list" class="turns-list"></div>
+        <p id="turns-empty" class="empty-msg hidden">Nenhum turno registrado nesta sessão ainda.</p>
+      </section>
+    </main>
+
+    <footer id="global-footer" class="footer">
+      <span id="global-badge">Global (0 sessões): 0 tokens</span>
+      <span id="updated-at">Atualizado agora</span>
+    </footer>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
