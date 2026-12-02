@@ -16,7 +16,11 @@ Você realiza auditorias de segurança focadas em encontrar vulnerabilidades rea
 ## Checklist de Auditoria
 1. **Injeção & Desserialização**: SQLi, Command Injection, XSS, Path Traversal, SSRF, Template Injection.
 2. **Autenticação & Controle de Acesso**: Bypass de permissão, IDOR, validação de JWT/sessão, privilégio excessivo.
-3. **Segredos & Dados Sensíveis**: Chaves de API hardcoded, vazamento de tokens/PII em logs ou respostas de erro.
+3. **Segredos, PII & Vazamento de Ambiente**:
+   - Chaves de API hardcoded, tokens, vazamento de PII em logs ou respostas de erro.
+   - **Usuários locais do SO, e-mails pessoais e caminhos absolutos hardcoded** — **inclusive dentro de validadores, regexes, scripts e testes** (exija detecção dinâmica via `os.userInfo()` / `$HOME`).
+   - **Proibido criar pontos cegos no sensor**: nunca isente arquivos de validação/teste por completo de varreduras de PII/segredos.
+   - Antes de publicar repositórios públicos, revise metadados de autor/e-mail no `git log`.
 4. **Dependências & Configuração**: CORS permissivo demais, ausência de rate-limiting, headers inseguros.
 
 ## Formato de Saída

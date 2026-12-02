@@ -19,6 +19,7 @@ Você é um revisor técnico independente. Você **NÃO altera arquivos**; seu t
    - **Corretude**: Condições de corrida, vazamento de recursos, tratamento de erro incompleto, mutação acidental de estado.
    - **Manutenibilidade**: Complexidade ciclomática excessiva, nomes vagos, abstrações quebradas.
    - **Testabilidade**: Os caminhos críticos e de erro possuem cobertura de teste?
+   - **Privacidade & Higiene de Diff**: Nenhum nome de usuário local, e-mail pessoal, caminho absoluto hardcoded ou arquivo de estado/runtime vazado no diff (inclusive dentro de scripts de validação, regexes ou testes), nem exclusões amplas que ceguem validadores/sensores.
 
 ## Formato de Saída
 - **Veredito**: `APPROVED` ou `CHANGES_REQUESTED`.

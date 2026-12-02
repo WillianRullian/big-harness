@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,7 +8,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 
 const errors = [];
+const warnings = [];
 let checks = 0;
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function pass() {
   checks += 1;
@@ -200,13 +206,36 @@ function validateMonitorUi() {
 function validateSecurity(allFiles) {
   const forbiddenNames = /^(telemetry_state\.json|\.env(\..+)?|config\.json|transcript.*\.jsonl)$/i;
   const secretPatterns = [
-    { re: /\bnilto\b/i, label: 'personal username' },
+    {
+      re: /\b[A-Za-z0-9._%+-]+@(gmail|hotmail|outlook|live|yahoo|icloud|proton|protonmail)\.[a-z]{2,}\b/i,
+      label: 'personal email address',
+    },
     { re: /[A-Za-z]:\\Users\\[A-Za-z0-9._-]+/i, label: 'hardcoded Windows user path' },
     { re: /\/Users\/[A-Za-z0-9._-]+/, label: 'hardcoded macOS user path' },
+    { re: /\/home\/[A-Za-z0-9._-]+/, label: 'hardcoded Linux user path' },
     { re: /\bgho_[A-Za-z0-9_]{10,}\b/, label: 'GitHub OAuth token' },
+    { re: /\bghp_[A-Za-z0-9_]{10,}\b/, label: 'GitHub PAT' },
+    { re: /\bgithub_pat_[A-Za-z0-9_]{10,}\b/, label: 'GitHub fine-grained PAT' },
     { re: /\bsk-[A-Za-z0-9]{16,}\b/, label: 'API secret key' },
     { re: /\bAIza[0-9A-Za-z_-]{20,}\b/, label: 'Google API key' },
+    { re: /\bAKIA[0-9A-Z]{16}\b/, label: 'AWS access key' },
+    {
+      re: new RegExp('-----BEGIN ' + '(?:RSA |EC |OPENSSH )?PRIVATE KEY-----'),
+      label: 'PEM private key',
+    },
   ];
+
+  try {
+    const osUser = String(userInfo().username || '').trim();
+    if (osUser.length >= 3) {
+      secretPatterns.unshift({
+        re: new RegExp(`\\b${escapeRegex(osUser)}\\b`, 'i'),
+        label: 'OS username',
+      });
+    }
+  } catch {
+    // Ignore if OS username cannot be resolved
+  }
 
   for (const file of allFiles) {
     const rel = relative(REPO_ROOT, file);
@@ -216,9 +245,6 @@ function validateSecurity(allFiles) {
     } else {
       pass();
     }
-
-    // Skip checking this validator script against its own regex literals
-    if (rel.replace(/\\/g, '/') === 'scripts/validate.mjs') continue;
 
     const raw = readFileSync(file, 'utf-8');
     for (const { re, label } of secretPatterns) {
@@ -231,6 +257,27 @@ function validateSecurity(allFiles) {
   }
 }
 
+function checkGitIdentityWarning() {
+  try {
+    const remoteUrl = execFileSync('git', ['-C', REPO_ROOT, 'remote', 'get-url', 'origin'], {
+      encoding: 'utf-8',
+      stdio: 'pipe',
+    }).trim();
+    if (!/github\.com/i.test(remoteUrl)) return;
+    const gitEmail = execFileSync('git', ['-C', REPO_ROOT, 'config', 'user.email'], {
+      encoding: 'utf-8',
+      stdio: 'pipe',
+    }).trim();
+    if (/@(gmail|hotmail|outlook|live|yahoo|icloud|proton|protonmail)\.[a-z]{2,}$/i.test(gitEmail)) {
+      warnings.push(
+        `git config user.email (${gitEmail}) uses a personal email provider; consider @users.noreply.github.com for public repos.`
+      );
+    }
+  } catch {
+    // Ignore if git remote/email is not configured
+  }
+}
+
 const allFiles = walkFiles(REPO_ROOT);
 validateSkillDirs('skills');
 validateSkillDirs('plugins/harness-orchestrator/skills');
@@ -239,6 +286,7 @@ validatePluginRulesAndAgents();
 validateJsSyntax(allFiles);
 validateMonitorUi();
 validateSecurity(allFiles);
+checkGitIdentityWarning();
 
 if (errors.length > 0) {
   console.error(`[FAIL] big-harness validation failed (${errors.length} issue(s) across ${checks} checks):`);
@@ -246,6 +294,10 @@ if (errors.length > 0) {
     console.error(`  - ${err}`);
   }
   process.exit(1);
+}
+
+for (const w of warnings) {
+  console.warn(`[WARN] ${w}`);
 }
 
 console.log(`[OK] big-harness validation passed (${checks} checks, 0 errors).`);
