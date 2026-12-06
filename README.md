@@ -44,7 +44,7 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 | **`skill-creator`** | Criação, calibração de gatilhos (`description`) e avaliação de novas skills. | [SKILL.md](./skills/skill-creator/SKILL.md) |
 | **`doc-coauthoring`** | Coautoria estruturada em 3 estágios para RFCs, PRDs, ADRs e especificações técnicas. | [SKILL.md](./skills/doc-coauthoring/SKILL.md) |
 | **`document-processing`** | Geração, extração e verificação programática de PDF, DOCX, XLSX e PPTX. | [SKILL.md](./skills/document-processing/SKILL.md) |
-| **`presentation-deck`** | Arquitetura *spec-first* (`deck-spec.json`) para Web Decks HTML interativos offline e PPTX editável com orçamentos de copy e validador. | [SKILL.md](./skills/presentation-deck/SKILL.md) |
+| **`presentation-deck`** | Arquitetura *spec-first* (`deck-spec.json`) com 5 templates modernos anti-AI (`modern-templates.md`), 8 arquétipos assimétricos, sensor de ritmo/anti-slop e Web Deck / PPTX editável. | [SKILL.md](./skills/presentation-deck/SKILL.md) |
 
 ---
 
