@@ -1,6 +1,6 @@
 # big-harness
 
-Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **14 skills curadas e 100% offline**, **5 subagentes especialistas**, **hooks de telemetria** e painel ao vivo **Agent & Token Monitor**.
+Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **15 skills curadas e 100% offline**, **5 subagentes especialistas**, **hooks de telemetria** e painel ao vivo **Agent & Token Monitor**.
 
 ---
 
@@ -13,7 +13,7 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 
 ---
 
-## Catálogo de Skills (14 Skills)
+## Catálogo de Skills (15 Skills)
 
 ### 1. Core de Engenharia de Software
 | Skill | Descrição | Arquivo |
@@ -44,6 +44,7 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 | **`skill-creator`** | Criação, calibração de gatilhos (`description`) e avaliação de novas skills. | [SKILL.md](./skills/skill-creator/SKILL.md) |
 | **`doc-coauthoring`** | Coautoria estruturada em 3 estágios para RFCs, PRDs, ADRs e especificações técnicas. | [SKILL.md](./skills/doc-coauthoring/SKILL.md) |
 | **`document-processing`** | Geração, extração e verificação programática de PDF, DOCX, XLSX e PPTX. | [SKILL.md](./skills/document-processing/SKILL.md) |
+| **`presentation-deck`** | Arquitetura *spec-first* (`deck-spec.json`) para Web Decks HTML interativos offline e PPTX editável com orçamentos de copy e validador. | [SKILL.md](./skills/presentation-deck/SKILL.md) |
 
 ---
 
