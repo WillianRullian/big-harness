@@ -1,13 +1,32 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const VALID_THEMES = new Set([
+const MODERN_TEMPLATES = new Set([
+  'swiss-editorial',
+  'studio-paper',
+  'linear-monochrome',
+  'consulting-exhibit',
+  'keynote-poster',
+]);
+
+const BASE_THEMES = new Set([
   'executive-minimal',
   'technical-dark',
   'editorial-warm',
   'data-slate',
   'product-launch',
   'academic-clean',
+]);
+
+const VALID_ARCHETYPES = new Set([
+  'cover-editorial',
+  'split-4-8',
+  'bento-7-5',
+  'exhibit-tufte',
+  'statement-poster',
+  'editorial-spread',
+  'table-clean',
+  'timeline-track',
 ]);
 
 const VALID_ROLES = new Set([
@@ -25,6 +44,16 @@ const VALID_ROLES = new Set([
   'closing',
 ]);
 
+const NON_ACTION_ROLES = new Set(['cover', 'agenda', 'closing']);
+
+const LAZY_TITLE_RE = /^(vis[aã]o geral|introdu[cç][aã]o|overview|introduction|resumo|contexto|conclus[aã]o|summary|agenda)$/i;
+
+const AI_SLOP_RE = /\b(revolucionando|transformando o futuro|solu[cç][aã]o inovadora|sinergia|game-changer|revolutionizing|unleash|cutting-edge|delve into|next-generation paradigm)\b/i;
+
+const EMOJI_RE = /\p{Extended_Pictographic}/u;
+
+const PLACEHOLDER_RE = /\b(TODO|TBD|Lorem ipsum)\b|\[Insert\b[^\]]*\]|感谢阅读/i;
+
 const LIMITS = {
   titleMax: 75,
   subtitleMax: 140,
@@ -32,8 +61,6 @@ const LIMITS = {
   bulletCharMax: 120,
   kpisMax: 6,
 };
-
-const PLACEHOLDER_RE = /\b(TODO|TBD|Lorem ipsum)\b|\[Insert\b[^\]]*\]|感谢阅读/i;
 
 const specArg = process.argv[2];
 if (!specArg) {
@@ -59,21 +86,29 @@ try {
 const errors = [];
 const warnings = [];
 
-function checkTextPlaceholders(value, location) {
+function checkStringQuality(value, location) {
   if (typeof value === 'string') {
-    const match = value.match(PLACEHOLDER_RE);
-    if (match) {
-      errors.push(`${location}: contains placeholder/residual text "${match[0]}"`);
+    const placeholder = value.match(PLACEHOLDER_RE);
+    if (placeholder) {
+      errors.push(`${location}: contains placeholder/residual text "${placeholder[0]}"`);
+    }
+    if (EMOJI_RE.test(value)) {
+      errors.push(`${location}: contains decorative emoji (banned by Anti-AI discipline)`);
+    }
+    const slop = value.match(AI_SLOP_RE);
+    if (slop) {
+      errors.push(`${location}: contains AI buzzword slop "${slop[0]}"`);
     }
   } else if (Array.isArray(value)) {
-    value.forEach((item, idx) => checkTextPlaceholders(item, `${location}[${idx}]`));
+    value.forEach((item, idx) => checkStringQuality(item, `${location}[${idx}]`));
   } else if (value && typeof value === 'object') {
     for (const [k, v] of Object.entries(value)) {
-      checkTextPlaceholders(v, `${location}.${k}`);
+      checkStringQuality(v, `${location}.${k}`);
     }
   }
 }
 
+let resolvedStyle = '';
 if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
   errors.push('Root JSON value must be an object');
 } else {
@@ -83,16 +118,26 @@ if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
   if (typeof spec.language !== 'string' || !spec.language.trim()) {
     errors.push('Top-level "language" must be a non-empty string (e.g. "pt-BR", "en")');
   }
-  if (typeof spec.theme !== 'string' || !spec.theme.trim()) {
-    errors.push('Top-level "theme" must be a non-empty string');
-  } else if (!VALID_THEMES.has(spec.theme)) {
-    warnings.push(`Unknown theme "${spec.theme}" (standard themes: ${[...VALID_THEMES].join(', ')})`);
+
+  const tmpl = typeof spec.template === 'string' ? spec.template.trim() : '';
+  const theme = typeof spec.theme === 'string' ? spec.theme.trim() : '';
+  resolvedStyle = tmpl || theme;
+
+  if (!resolvedStyle) {
+    errors.push('Top-level "template" or "theme" must be a non-empty string');
+  } else if (!MODERN_TEMPLATES.has(resolvedStyle) && !BASE_THEMES.has(resolvedStyle)) {
+    warnings.push(
+      `Unknown template/theme "${resolvedStyle}" (modern templates: ${[...MODERN_TEMPLATES].join(', ')})`
+    );
   }
 
   if (!Array.isArray(spec.slides) || spec.slides.length === 0) {
     errors.push('Top-level "slides" must be a non-empty array');
   } else {
     const seenIds = new Set();
+    let prevArchetype = '';
+    let prevRole = '';
+
     spec.slides.forEach((slide, idx) => {
       const label = `slide #${idx + 1}`;
       if (!slide || typeof slide !== 'object' || Array.isArray(slide)) {
@@ -114,11 +159,29 @@ if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
         errors.push(`${label} (${id || 'no-id'}): invalid role "${role}". Valid roles: ${[...VALID_ROLES].join(', ')}`);
       }
 
+      const archetype = typeof slide.layoutArchetype === 'string' ? slide.layoutArchetype.trim() : '';
+      if (archetype) {
+        if (!VALID_ARCHETYPES.has(archetype)) {
+          errors.push(
+            `${label} (${id || 'no-id'}): invalid layoutArchetype "${archetype}". Valid archetypes: ${[...VALID_ARCHETYPES].join(', ')}`
+          );
+        } else if (archetype === prevArchetype) {
+          errors.push(`${label} (${id || 'no-id'}): repeats layoutArchetype "${archetype}" from previous slide`);
+        }
+      } else if (role && role === prevRole && role !== 'case-study') {
+        errors.push(`${label} (${id || 'no-id'}): repeats role "${role}" consecutively without a distinct layoutArchetype`);
+      }
+
       const title = typeof slide.title === 'string' ? slide.title.trim() : '';
       if (!title) {
         errors.push(`${label} (${id || 'no-id'}): missing non-empty "title"`);
-      } else if (title.length > LIMITS.titleMax) {
-        errors.push(`${label} (${id || 'no-id'}): title exceeds ${LIMITS.titleMax} chars (${title.length})`);
+      } else {
+        if (title.length > LIMITS.titleMax) {
+          errors.push(`${label} (${id || 'no-id'}): title exceeds ${LIMITS.titleMax} chars (${title.length})`);
+        }
+        if (!NON_ACTION_ROLES.has(role) && LAZY_TITLE_RE.test(title)) {
+          errors.push(`${label} (${id || 'no-id'}): generic title "${title}" violates Pyramid Principle (use an Action Title)`);
+        }
       }
 
       if (typeof slide.subtitle === 'string' && slide.subtitle.trim().length > LIMITS.subtitleMax) {
@@ -151,11 +214,13 @@ if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
         }
       }
 
-      checkTextPlaceholders(slide, `${label} (${id || 'no-id'})`);
+      checkStringQuality(slide, `${label} (${id || 'no-id'})`);
+      prevArchetype = archetype;
+      prevRole = role;
     });
   }
 
-  checkTextPlaceholders({ title: spec.title, subtitle: spec.subtitle }, 'root');
+  checkStringQuality({ title: spec.title, subtitle: spec.subtitle }, 'root');
 }
 
 for (const w of warnings) {
@@ -170,4 +235,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`[OK] deck-spec valid (${spec.slides.length} slide(s), theme: ${spec.theme}, language: ${spec.language}).`);
+console.log(`[OK] deck-spec valid (${spec.slides.length} slide(s), template: ${resolvedStyle}, language: ${spec.language}).`);
