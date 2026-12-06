@@ -1,6 +1,6 @@
 # big-harness
 
-Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **15 skills curadas e 100% offline**, **5 subagentes especialistas**, **hooks de telemetria** e painel ao vivo **Agent & Token Monitor**.
+Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **15 skills curadas e 100% offline**, **6 subagentes especialistas**, **hooks de telemetria** e painel ao vivo **Agent & Token Monitor**.
 
 ---
 
@@ -53,11 +53,12 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/README.md):
 
 - **Regra Global Always-On**: [`rules/AGENTS.md`](./plugins/harness-orchestrator/rules/AGENTS.md)
-- **5 Subagentes Especialistas (`agents/`)**:
+- **6 Subagentes Especialistas (`agents/`)**:
 
 | Subagente | Papel no Harness | Permissões (`tools`) |
 | :--- | :--- | :--- |
 | **`context-mapper`** | Explorador somente-leitura; devolve mapas compactos (até ~400 palavras). | `read_file`, `run_command`, `search_web` |
+| **`design-architect`** | Planejador de Design Engineering & UI/UX; gera Design Blueprints completos antes da implementação. | `read_file`, `run_command`, `search_web` |
 | **`code-implementer`** | Executor cirúrgico focado em escopo estrito e verificação local. | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` |
 | **`test-engineer`** | Criação e execução de suítes de testes e cobertura de bordas. | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` |
 | **`code-reviewer`** | Sensor independente de `git diff` (`APPROVED` / `CHANGES_REQUESTED`). | `read_file`, `run_command` |
@@ -72,7 +73,7 @@ Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/R
 ## Como Instalar em Outras Máquinas
 
 ### Opção A — Ambiente Completo no Antigravity (Windows PowerShell)
-Instala as **13 skills globais** + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor**:
+Instala as **14 skills globais** (+ `orchestrator-playbook` no plugin = **15 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor**:
 
 ```powershell
 git clone https://github.com/WillianRullian/big-harness.git
