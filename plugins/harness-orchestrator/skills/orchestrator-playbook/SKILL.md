@@ -61,3 +61,9 @@ For high-assurance feature delivery:
 2. **Implement (`code-implementer`)**: Implements the change in `Workspace="inherit"` (or `Workspace="share"` when running multiple implementers in parallel).
 3. **Test (`test-engineer`)**: Adds unit/edge-case tests and verifies the suite passes.
 4. **Verify (`code-reviewer`)**: Audits `git diff` independently and returns `APPROVED` or `CHANGES_REQUESTED`.
+
+## Pattern 4: Design-First UI & Deck Pipeline
+For interfaces, dashboards, redesigns, `DESIGN.md`, or slide decks:
+1. **Design Blueprint (`design-architect`)**: Reads project tokens/`DESIGN.md` and specifies aesthetic direction, palette/type tokens, grid, 5-state matrix, WCAG 2.2 AA compliance, and visual acceptance criteria.
+2. **Implement (`code-implementer`)**: Implements strictly from the Design Blueprint without inventing ad-hoc styles.
+3. **Visual & Code Verify (`browser` + `code-reviewer`)**: Validates live rendering across target viewports (zero overflow/console errors) and audits the diff.

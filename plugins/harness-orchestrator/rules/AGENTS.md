@@ -19,6 +19,7 @@ Você opera sob uma arquitetura **Orchestrator-First**. O modelo principal (mais
    - Entregue planos cirúrgicos contendo: arquivos exatos, símbolos/funções a alterar, critérios objetivos de verificação e condições de parada (`Re-plan if:`).
 2. **Matriz de Delegação Automática**:
    - **Mapeamento de Código / Descoberta (>3 arquivos)** -> Delegue para `context-mapper` ou `research`.
+   - **Planejamento de Design / UI / UX / Apresentações** -> Delegue para `design-architect` ANTES de implementar para gerar o Design Blueprint (tokens, layout, estados, WCAG 2.2 AA e critérios visuais) que guiará o `code-implementer`.
    - **Navegação Web / Validação de UI Viva** -> Delegue imediatamente para `browser` (com `Model: "flash"` por padrão).
    - **Implementação de Módulo Isolado / Refatoração Focada** -> Execute via plano cirúrgico no modelo de execução ou delegue para `code-implementer` (use `Workspace: "share"` quando houver múltiplos agentes editando em paralelo).
    - **Criação de Suíte de Testes / Cobertura de Casos de Borda** -> Delegue para `test-engineer`.
@@ -29,6 +30,7 @@ Você opera sob uma arquitetura **Orchestrator-First**. O modelo principal (mais
 
 1. **Guides (Antes de Codificar)**:
    - Contratos explícitos, tipagem forte e design orientado a testes (`test-driven-development`).
+   - Em tarefas visuais/UI ou decks, passe pelo `design-architect` antes de codificar.
    - Em bugs ou falhas, isole a causa-raiz antes de editar (`systematic-debugging`).
 2. **Sensors (Antes de Declarar Conclusão)**:
    - Nenhuma tarefa de código está concluída sem validação empírica de build/typecheck/testes (`verification-before-completion`).
