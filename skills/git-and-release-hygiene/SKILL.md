@@ -22,6 +22,13 @@ Before staging, committing, or pushing:
 3. Verify no debug artifacts (`console.log` spam, commented-out blocks, temporary scratch files) leaked into the diff.
 4. Confirm tests and linters ran cleanly *after* the final edit (`verification-before-completion`).
 
+### Executable Pre-Commit Sensor
+Run the bundled Node.js diff auditor against staged changes before committing:
+```bash
+node ./scripts/audit-diff.mjs --repo .
+```
+See [audit-diff.mjs](./scripts/audit-diff.mjs) (blocks forbidden/runtime files, secrets, PII, and hardcoded user paths; warns on debug leftovers and oversized diffs).
+
 ## 3. Safe Releases, SemVer & Rollback
 - **SemVer discipline**: Bump `MAJOR` for breaking public contracts, `MINOR` for backward-compatible features, `PATCH` for fixes; keep lockfiles and manifest versions aligned.
 - **Release checklist**: Clean working tree -> full build/test green -> updated changelog/release notes from actual commits -> annotated tag (`git tag -a vX.Y.Z`) -> verified rollback path.
