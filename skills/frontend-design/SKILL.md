@@ -1,10 +1,11 @@
 ---
 name: frontend-design
 description: >-
-  Use this skill when designing, auditing, or building web interfaces, dashboards,
-  landing pages, design systems (`DESIGN.md`), or UI components. Ensures intentional
-  visual direction, typography, high-performance motion, and cohesive aesthetics
-  without generic AI templates.
+  Use this skill for visual direction, aesthetic systems, `DESIGN.md` tokens,
+  color palettes, typography, layout composition, and component craft in web
+  interfaces, dashboards, or landing pages. Focuses on intentional visual polish
+  and anti-slop UI design (use `web-design-guidelines` for semantic HTML, WCAG/ARIA,
+  keyboard focus, CLS, and technical SEO audits).
 ---
 
 # Intentional Frontend Design
