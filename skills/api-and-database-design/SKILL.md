@@ -22,6 +22,13 @@ Design resilient APIs and database changes as explicit, backward-compatible cont
 - **Lock awareness**: Flag operations that acquire heavy table locks (`ALTER TABLE`, full-table backfills, unindexed FK checks); batch backfills and prefer concurrent index creation where supported.
 - **Reversible migrations**: Pair every up-migration with an explicit rollback or forward-recovery strategy.
 
+### Executable Migration Sensor
+Run the bundled SQL migration auditor before applying schema changes:
+```bash
+node ./scripts/audit-sql-migrations.mjs <migration.sql-or-dir>
+```
+See [audit-sql-migrations.mjs](./scripts/audit-sql-migrations.mjs) (blocks unguarded `DROP TABLE`/`DROP COLUMN`/`TRUNCATE`, `NOT NULL` without `DEFAULT`, and `UPDATE`/`DELETE` missing `WHERE`; warns on non-concurrent indexes and column renames).
+
 ## 3. Indexing, Queries & Deterministic Seeds
 - **Prevent N+1 queries**: Batch lookups (`WHERE id IN (...)`), use explicit joins/dataloaders, and verify query counts in integration tests.
 - **Composite index order**: Order index columns by equality predicates first, then sort/range predicates; always index foreign-key columns used in joins or cascades.
