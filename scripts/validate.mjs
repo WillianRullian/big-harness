@@ -43,6 +43,31 @@ function parseFrontmatter(raw) {
   return m ? m[1] : null;
 }
 
+function extractFrontmatterField(fm, key) {
+  const lines = fm.split(/\r?\n/);
+  const keyRe = new RegExp(`^${escapeRegex(key)}:\\s*(.*)$`);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(keyRe);
+    if (!m) continue;
+    const inlineVal = m[1].trim();
+    if (/^[>|][+-]?$/.test(inlineVal)) {
+      const block = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\s+/.test(lines[j])) {
+          block.push(lines[j].trim());
+        } else if (lines[j].trim() === '') {
+          block.push('');
+        } else {
+          break;
+        }
+      }
+      return block.join(' ').trim();
+    }
+    return inlineVal.replace(/^['"]|['"]$/g, '').trim();
+  }
+  return '';
+}
+
 function validateSkillDirs(baseRel) {
   const baseDir = join(REPO_ROOT, baseRel);
   if (!existsSync(baseDir)) {
@@ -64,15 +89,14 @@ function validateSkillDirs(baseRel) {
       fail(`${rel}: missing or invalid YAML frontmatter`);
       continue;
     }
-    const nameMatch = fm.match(/^name:\s*(.+)$/m);
-    const descMatch = fm.match(/^description:\s*(.+)$/m);
-    const name = nameMatch ? nameMatch[1].trim() : '';
+    const name = extractFrontmatterField(fm, 'name');
+    const desc = extractFrontmatterField(fm, 'description');
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name !== entry) {
       fail(`${rel}: frontmatter name "${name}" must match folder "${entry}" in kebab-case`);
     } else {
       pass();
     }
-    if (!descMatch || !descMatch[1].trim()) {
+    if (!desc) {
       fail(`${rel}: frontmatter description must be non-empty`);
     } else {
       pass();
@@ -138,15 +162,15 @@ function validatePluginRulesAndAgents() {
       fail(`${rel}: missing YAML frontmatter`);
       continue;
     }
-    const requiredPatterns = [
-      [/^name:\s*\S+/m, 'name'],
-      [/^description:\s*\S+/m, 'description'],
-      [/^subagent:\s*true\b/m, 'subagent: true'],
-      [/^mainAgent:\s*false\b/m, 'mainAgent: false'],
-      [/^tools:\s*\[.+\]/m, 'tools: [...]'],
+    const requiredChecks = [
+      [Boolean(extractFrontmatterField(fm, 'name')), 'name'],
+      [Boolean(extractFrontmatterField(fm, 'description')), 'description'],
+      [/^subagent:\s*true\b/m.test(fm), 'subagent: true'],
+      [/^mainAgent:\s*false\b/m.test(fm), 'mainAgent: false'],
+      [/^tools:\s*\[.+\]/m.test(fm), 'tools: [...]'],
     ];
-    for (const [re, label] of requiredPatterns) {
-      if (!re.test(fm)) {
+    for (const [ok, label] of requiredChecks) {
+      if (!ok) {
         fail(`${rel}: missing required frontmatter field (${label})`);
       } else {
         pass();

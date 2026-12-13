@@ -1,6 +1,8 @@
 param(
   [switch]$SkillsOnly,
   [switch]$PluginOnly,
+  [switch]$SkipValidate,
+  [switch]$Prune,
   [string]$ConfigRoot = (Join-Path $HOME ".gemini\config")
 )
 
@@ -13,6 +15,51 @@ if ($SkillsOnly -and $PluginOnly) {
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $ScratchDir = Join-Path $HOME ".gemini\antigravity\scratch"
 
+function Sync-DirectoryFiles {
+  param(
+    [string]$SourceRoot,
+    [string]$DestRoot,
+    [switch]$PruneExtra
+  )
+
+  New-Item -ItemType Directory -Force -Path $DestRoot | Out-Null
+  $srcFiles = Get-ChildItem -LiteralPath $SourceRoot -File -Recurse -Force
+  $expectedRel = @{}
+  $copied = 0
+
+  foreach ($file in $srcFiles) {
+    $rel = $file.FullName.Substring($SourceRoot.Length).TrimStart('\', '/')
+    $expectedRel[$rel] = $true
+    $dest = Join-Path $DestRoot $rel
+    $parent = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $parent)) {
+      New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+    $copied++
+  }
+
+  if ($PruneExtra -and (Test-Path -LiteralPath $DestRoot)) {
+    $dstFiles = Get-ChildItem -LiteralPath $DestRoot -File -Recurse -Force
+    foreach ($df in $dstFiles) {
+      $rel = $df.FullName.Substring($DestRoot.Length).TrimStart('\', '/')
+      if (-not $expectedRel.ContainsKey($rel)) {
+        Remove-Item -LiteralPath $df.FullName -Force
+      }
+    }
+  }
+
+  return $copied
+}
+
+if (-not $SkipValidate) {
+  Write-Host "Validando repositorio antes da instalacao..." -ForegroundColor Cyan
+  & node (Join-Path $RepoRoot "scripts\validate.mjs")
+  if ($LASTEXITCODE -ne 0) {
+    throw "Validacao falhou (exit code $LASTEXITCODE). Use -SkipValidate apenas se souber o que esta fazendo."
+  }
+}
+
 if (-not $PluginOnly) {
   $TargetSkillsDir = Join-Path $ConfigRoot "skills"
   New-Item -ItemType Directory -Force -Path $TargetSkillsDir | Out-Null
@@ -20,22 +67,31 @@ if (-not $PluginOnly) {
   $SkillDirs = Get-ChildItem (Join-Path $RepoRoot "skills") -Directory
   foreach ($dir in $SkillDirs) {
     $dest = Join-Path $TargetSkillsDir $dir.Name
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    Copy-Item -Path (Join-Path $dir.FullName "*") -Destination $dest -Recurse -Force
+    Sync-DirectoryFiles -SourceRoot $dir.FullName -DestRoot $dest -PruneExtra:$Prune | Out-Null
   }
+
+  if ($Prune) {
+    $validNames = @{}
+    foreach ($d in $SkillDirs) { $validNames[$d.Name] = $true }
+    foreach ($existing in (Get-ChildItem -LiteralPath $TargetSkillsDir -Directory)) {
+      if (-not $validNames.ContainsKey($existing.Name)) {
+        Remove-Item -LiteralPath $existing.FullName -Recurse -Force
+      }
+    }
+  }
+
   Write-Host "[OK] $($SkillDirs.Count) skills globais instaladas em: $TargetSkillsDir" -ForegroundColor Green
 }
 
 if (-not $SkillsOnly) {
   $TargetPluginDir = Join-Path $ConfigRoot "plugins\harness-orchestrator"
-  New-Item -ItemType Directory -Force -Path $TargetPluginDir | Out-Null
-  Copy-Item -Path (Join-Path $RepoRoot "plugins\harness-orchestrator\*") -Destination $TargetPluginDir -Recurse -Force
+  $pluginCount = Sync-DirectoryFiles -SourceRoot (Join-Path $RepoRoot "plugins\harness-orchestrator") -DestRoot $TargetPluginDir -PruneExtra:$Prune
 
   New-Item -ItemType Directory -Force -Path $ScratchDir | Out-Null
   $TargetCli = Join-Path $ScratchDir "agent-monitor-cli.mjs"
-  Copy-Item -Path (Join-Path $RepoRoot "scripts\agent-monitor-cli.mjs") -Destination $TargetCli -Force
+  Copy-Item -LiteralPath (Join-Path $RepoRoot "scripts\agent-monitor-cli.mjs") -Destination $TargetCli -Force
 
-  Write-Host "[OK] Plugin harness-orchestrator instalado em: $TargetPluginDir" -ForegroundColor Green
+  Write-Host "[OK] Plugin harness-orchestrator instalado ($pluginCount arquivos) em: $TargetPluginDir" -ForegroundColor Green
   Write-Host "[OK] CLI do Agent Monitor instalado em: $TargetCli" -ForegroundColor Green
 }
 

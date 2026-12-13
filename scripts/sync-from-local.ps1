@@ -23,15 +23,19 @@ if (-not $PluginOnly) {
 
       $destSkillDir = Join-Path $RepoRoot "skills\$($dir.Name)"
       New-Item -ItemType Directory -Force -Path $destSkillDir | Out-Null
-      Copy-Item -Path $skillMd -Destination (Join-Path $destSkillDir "SKILL.md") -Force
 
-      foreach ($sub in @("references", "scripts", "examples", "resources")) {
-        $srcSub = Join-Path $dir.FullName $sub
-        if (Test-Path $srcSub) {
-          $dstSub = Join-Path $destSkillDir $sub
-          New-Item -ItemType Directory -Force -Path $dstSub | Out-Null
-          Copy-Item -Path (Join-Path $srcSub "*") -Destination $dstSub -Recurse -Force
+      $skillFiles = Get-ChildItem -LiteralPath $dir.FullName -File -Recurse -Force | Where-Object {
+        $_.FullName -notmatch "[\\/]node_modules[\\/]" -and
+        $_.Extension -notin @(".log", ".tmp")
+      }
+      foreach ($sf in $skillFiles) {
+        $rel = $sf.FullName.Substring($dir.FullName.Length).TrimStart('\', '/')
+        $target = Join-Path $destSkillDir $rel
+        $parent = Split-Path -Parent $target
+        if (-not (Test-Path -LiteralPath $parent)) {
+          New-Item -ItemType Directory -Force -Path $parent | Out-Null
         }
+        Copy-Item -LiteralPath $sf.FullName -Destination $target -Force
       }
     }
     Write-Host "[OK] Skills sincronizadas de: $LocalSkillsDir" -ForegroundColor Green
