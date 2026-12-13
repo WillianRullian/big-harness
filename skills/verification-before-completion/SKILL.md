@@ -17,8 +17,8 @@ Never claim a task is "done", "fixed", or "working" based on inspection alone. A
    - Confirm zero new errors or broken imports.
 
 2. **Automated Test Execution**
-   - Run the unit/integration test suite covering the modified module.
-   - Verify the exit code is `0` and read the summary of passed/failed tests.
+   - Run the unit/integration test suite covering the modified module using concise runner flags (`--quiet`, `--tb=short`, `--max-failures=3`) to preserve context hygiene.
+   - Verify the exit code is `0` and read the summary of passed/failed tests; never report mocked, skipped, or filtered partial runs as a full suite pass.
 
 3. **Linter & Formatting Check**
    - If the project configures a linter (`eslint`, `ruff`, `clippy`, `biome`), run it on the touched files.
@@ -27,8 +27,8 @@ Never claim a task is "done", "fixed", or "working" based on inspection alone. A
    - For CLI tools or scripts: execute with representative input and verify stdout/stderr.
    - For web/UI changes: verify the server starts cleanly and inspect the rendered UI or endpoint response.
 
-5. **Git Diff Hygiene**
-   - Run `git status` and `git diff --stat` (if inside a git repository) to ensure no temporary debug logs, stray scratch files, or unintended edits remain.
+5. **Git Diff & Secret Hygiene**
+   - Run `git status -s` and `git diff --stat` (plus inspect `git diff` for leaked secrets, API keys, `.env`/runtime state, OS usernames, or hardcoded local paths) so no debug logs or stray scratch files remain.
 
 ## Reporting Standard
 When reporting completion to the user, briefly cite the exact verification command(s) executed and their outcome.
