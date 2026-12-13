@@ -23,7 +23,7 @@ Never guess or apply random trial-and-error fixes. Every bug must be diagnosed t
 ## Phase 3: Single Hypothesis Testing
 1. **State one explicit hypothesis**: "The failure occurs because X receives Y when Z happens."
 2. **Verify minimally**: Use a targeted test, log statement, or debugger check to prove or disprove that single hypothesis.
-3. **If disproved**: Revert any temporary diagnostic edits cleanly before forming the next hypothesis. Never stack failed fix attempts on top of each other.
+3. **If disproved (Reflexion Log)**: Revert any temporary diagnostic edits cleanly and append a 1-line entry (`Hypothesis -> Evidence -> Eliminated`) before forming the next hypothesis. Never repeat a disproved hypothesis or stack failed fix attempts on top of each other.
 
 ## Phase 4: Root-Cause Fix & Regression Guard
 1. **Write a failing test first**: Reproduce the bug in an automated unit or integration test whenever feasible.
