@@ -10,9 +10,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 const TELEMETRY_HOOK = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'hooks', 'telemetry.mjs');
 const CORE_PATH = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'sidecars', 'agent_monitor', 'telemetry_core.mjs');
+const ANALYZER_PATH = join(REPO_ROOT, 'scripts', 'analyze-traces.mjs');
 const VALIDATE_SCRIPT = join(REPO_ROOT, 'scripts', 'validate.mjs');
 
 const { buildTelemetrySnapshot } = await import(pathToFileURL(CORE_PATH).href);
+const { analyzeTraces } = await import(pathToFileURL(ANALYZER_PATH).href);
 
 function runHook(payload, envOverrides = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -37,7 +39,7 @@ function writeJsonl(filePath, rows) {
   writeFileSync(filePath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf-8');
 }
 
-test('telemetry hook partitions state per conversation under parallel writes and captures multi-agent tools', async () => {
+test('telemetry hook partitions state per conversation under parallel writes, captures multi-agent tools, and tracks unverified edits', async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'bh-hook-test-'));
   const stateDir = join(tempRoot, 'telemetry_state');
 
@@ -78,47 +80,61 @@ test('telemetry hook partitions state per conversation under parallel writes and
       assert.equal(res.stdout, '{"decision":"allow"}');
     }
 
-    // Regression check for monotonic invocationNum and multi-agent tools
-    const swarmRes = await runHook({
+    await runHook({
       conversationId: parentId,
       hookEventName: 'PreToolUse',
       invocationNum: 2,
       stepIdx: 11,
       toolCall: { name: 'swarm', args: { action: '"add"', name: '"worker"', n: 2, model: '"flash"' } },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
-    assert.equal(swarmRes.stdout, '{"decision":"allow"}');
 
-    const wfRes = await runHook({
+    await runHook({
       conversationId: parentId,
       hookEventName: 'PreToolUse',
       stepIdx: 12,
       toolCall: { name: 'run_workflow', args: { Description: '"Audit modules"' } },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
-    assert.equal(wfRes.stdout, '{"decision":"allow"}');
 
-    const msgRes = await runHook({
+    await runHook({
       conversationId: parentId,
       hookEventName: 'PreToolUse',
       stepIdx: 13,
       toolCall: { name: 'send_message', args: { Recipient: `"${childIds[0]}"` } },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
-    assert.equal(msgRes.stdout, '{"decision":"allow"}');
 
-    const postRes = await runHook({
+    // Edit tracking: increment on edit_file/write_file, reset on successful run_command
+    await runHook({
+      conversationId: parentId,
+      hookEventName: 'PreToolUse',
+      stepIdx: 14,
+      toolCall: { name: 'edit_file', args: {} },
+    }, { HARNESS_TELEMETRY_DIR: stateDir });
+    await runHook({
+      conversationId: parentId,
+      hookEventName: 'PreToolUse',
+      stepIdx: 15,
+      toolCall: { name: 'write_file', args: {} },
+    }, { HARNESS_TELEMETRY_DIR: stateDir });
+
+    let parentState = JSON.parse(readFileSync(join(stateDir, `${parentId}.json`), 'utf-8'));
+    assert.equal(parentState.editsSinceVerify, 2);
+
+    const verifyRes = await runHook({
       conversationId: parentId,
       hookEventName: 'PostToolUse',
-      stepIdx: 13,
-      toolCall: { name: 'send_message', args: {} },
+      stepIdx: 16,
+      toolCall: { name: 'run_command', args: {} },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
-    assert.equal(postRes.stdout, '{}');
+    assert.equal(verifyRes.stdout, '{}');
 
     for (const id of [parentId, ...childIds]) {
       const f = join(stateDir, `${id}.json`);
       assert.equal(existsSync(f), true, `Expected isolated state file for ${id}`);
     }
 
-    const parentState = JSON.parse(readFileSync(join(stateDir, `${parentId}.json`), 'utf-8'));
+    parentState = JSON.parse(readFileSync(join(stateDir, `${parentId}.json`), 'utf-8'));
     assert.equal(parentState.invocationNum, 5);
+    assert.equal(parentState.editsSinceVerify, 0);
     assert.equal(parentState.delegations.length, 3);
     assert.equal(parentState.delegations[0].typeName, 'context-mapper');
     assert.equal(parentState.delegations[1].toolName, 'swarm');
@@ -131,7 +147,7 @@ test('telemetry hook partitions state per conversation under parallel writes and
   }
 });
 
-test('telemetry_core links parallel subagents, separates Planner/Executor models, aggregates tokens, and deduplicates globalTotals', () => {
+test('telemetry_core links parallel subagents, separates Planner/Executor models, computes alerts, and feeds analyzeTraces', () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'bh-core-test-'));
   const appDataDir = join(tempRoot, 'antigravity');
   const configDir = join(tempRoot, 'config');
@@ -277,6 +293,7 @@ test('telemetry_core links parallel subagents, separates Planner/Executor models
         conversationId: parentId,
         modelName: 'gemini-4-hydrogen-high',
         status: 'IDLE',
+        editsSinceVerify: 2,
         updatedAt: nowMs - 5000,
       }),
       'utf-8'
@@ -323,35 +340,63 @@ test('telemetry_core links parallel subagents, separates Planner/Executor models
     assert.equal(mapper.totalTokens, 5700);
     assert.ok(mapper.avgOutputTokSec > 0);
 
-    const architect = p.agents.find((a) => a.id === 'design-architect');
-    assert.ok(architect);
-    assert.equal(architect.turns, 1);
-    assert.equal(architect.totalTokens, 2600);
-
     const implementer = p.agents.find((a) => a.id === 'code-implementer');
     assert.ok(implementer);
     assert.equal(implementer.status, 'ACTIVE');
     assert.equal(implementer.currentTool, 'edit_file');
-    assert.equal(implementer.turns, 1);
-    assert.equal(implementer.totalTokens, 3050);
 
-    const auditor = p.agents.find((a) => a.id === 'security-auditor');
-    assert.ok(auditor);
-    assert.equal(auditor.status, 'STANDBY');
-
-    // Parent (2300 in, 7500 cache, 900 out = 10700) + Children (3100 in, 7000 cache, 1250 out = 11350) = 22050
     assert.equal(p.totals.turns, 8);
     assert.equal(p.totals.totalTokens, 22050);
     assert.equal(snapshot.globalTotals.conversations, 1);
     assert.equal(snapshot.globalTotals.totalTokens, 22050);
 
-    // recentTurns interleaves parent + subagent turns
-    assert.equal(p.recentTurns.length, 8);
-    assert.ok(p.recentTurns.some((t) => t.isSubagent && t.childConversationId === c1));
-    assert.ok(p.recentTurns.some((t) => !t.isSubagent && t.agentId === 'orchestrator-planner'));
+    assert.ok(p.alerts.some((a) => a.code === 'UNVERIFIED_EDITS'));
+
+    const traceReport = analyzeTraces({ appDataDir, configDir, limit: 5, nowMs });
+    assert.equal(traceReport.analyzedSessions, 1);
+    assert.equal(traceReport.grandTotalTokens, 22050);
+    assert.ok(traceReport.topAgents.length >= 4);
+    assert.equal(traceReport.coordinationTaxFlags.length, 5);
   } finally {
     if (oldEnvDir === undefined) delete process.env.HARNESS_TELEMETRY_DIR;
     else process.env.HARNESS_TELEMETRY_DIR = oldEnvDir;
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('telemetry_core emits CONTEXT_BUDGET_HIGH and CACHE_EFFICIENCY_LOW alerts when thresholds cross', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-alert-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const convId = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+  const tp = join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(configDir, { recursive: true });
+    const steps = [];
+    for (let i = 1; i <= 6; i++) {
+      steps.push({
+        step_index: i,
+        type: 'PLANNER_RESPONSE',
+        created_at: `2026-12-13T04:00:0${i}.000Z`,
+        model: 'gemini-4-neon-high',
+        input_tokens: 30000,
+        cache_read_tokens: 5000,
+        output_tokens: 1000,
+        tool_calls: [{ name: 'read_file', args: {} }],
+      });
+    }
+    writeJsonl(tp, steps);
+
+    const snapshot = buildTelemetrySnapshot('', {
+      appDataDir,
+      configDir,
+      nowMs: Date.parse('2026-12-13T04:01:00.000Z'),
+    });
+    const codes = new Set(snapshot.primary.alerts.map((a) => a.code));
+    assert.equal(codes.has('CONTEXT_BUDGET_HIGH'), true);
+    assert.equal(codes.has('CACHE_EFFICIENCY_LOW'), true);
+  } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });

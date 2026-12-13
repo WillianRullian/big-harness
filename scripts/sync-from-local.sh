@@ -32,13 +32,17 @@ if [ "$PLUGIN_ONLY" = false ] && [ -d "$CONFIG_ROOT/skills" ]; then
     [ -f "${dir}SKILL.md" ] || continue
     name="$(basename "$dir")"
     mkdir -p "$REPO_ROOT/skills/$name"
-    cp "${dir}SKILL.md" "$REPO_ROOT/skills/$name/SKILL.md"
-    for sub in references scripts examples resources; do
-      if [ -d "${dir}$sub" ]; then
-        mkdir -p "$REPO_ROOT/skills/$name/$sub"
-        cp -R "${dir}$sub/"* "$REPO_ROOT/skills/$name/$sub/"
-      fi
-    done
+    (
+      cd "${dir%/}"
+      find . -type f \
+        ! -path '*/node_modules/*' \
+        ! -name '*.log' \
+        ! -name '*.tmp' | while IFS= read -r rel; do
+          rel_clean="${rel#./}"
+          mkdir -p "$REPO_ROOT/skills/$name/$(dirname "$rel_clean")"
+          cp "$rel_clean" "$REPO_ROOT/skills/$name/$rel_clean"
+        done
+    )
   done
   echo "[OK] Skills sincronizadas de: $CONFIG_ROOT/skills"
 fi

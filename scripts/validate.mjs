@@ -5,7 +5,9 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(__dirname, '..');
+const REPO_ROOT = process.env.HARNESS_VALIDATE_ROOT
+  ? resolve(process.env.HARNESS_VALIDATE_ROOT)
+  : resolve(__dirname, '..');
 
 const errors = [];
 const warnings = [];
@@ -205,7 +207,7 @@ function validateMonitorUi() {
   }
 
   const css = readFileSync(cssPath, 'utf-8');
-  const reservedMatch = css.match(/^\s*--(muted|border|background|foreground|card|primary)\s*:/gm);
+  const reservedMatch = css.match(/(?:^|[;{])\s*--(muted|border|background|foreground|card|primary)\s*:/gm);
   if (reservedMatch && reservedMatch.length > 0) {
     fail(`${uiBase}/styles.css redefines reserved host CSS variables: ${reservedMatch.join(', ')}`);
   } else {
