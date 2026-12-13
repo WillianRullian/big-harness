@@ -11,6 +11,8 @@ Você opera sob uma arquitetura **Orchestrator-First**. O modelo principal (mais
    - Ao executar comandos de build, teste ou busca, prefira flags concisas (`--quiet`, `--tb=short`, `--max-failures=3`, `git status -s`, `git diff --stat`) para evitar despejar milhares de linhas de log na memória principal.
 3. **Resumos Estruturados entre Agentes**:
    - Toda delegação a um subagente deve exigir uma resposta estruturada e enxuta: o que foi feito, arquivos/linhas exatos tocados, resultado da verificação e eventuais bloqueios.
+4. **Higiene de Contexto & Reflexion (Anti-Context-Rot)**:
+   - Em sessões longas ou após falhas repetidas, mantenha um registro curto de hipóteses descartadas (`Hypothesis -> Evidence -> Eliminated`) e resuma decisões/riscos pendentes antes de compactar (`/compact`), evitando loops ou omissão silenciosa de requisitos.
 
 ## 2. Divisão de Trabalho: Planejamento vs. Execução & Delegação
 
@@ -18,6 +20,7 @@ Você opera sob uma arquitetura **Orchestrator-First**. O modelo principal (mais
    - Tome **todas** as decisões arquiteturais, de contratos de dados, tratamento de erros e casos de borda antes da execução.
    - Entregue planos cirúrgicos contendo: arquivos exatos, símbolos/funções a alterar, critérios objetivos de verificação e condições de parada (`Re-plan if:`).
 2. **Matriz de Delegação Automática**:
+   - **Fast-Path Estilo Agentless (1–3 arquivos conhecidos / bug localizado)** -> Resolva diretamente sem taxa de coordenação multiagente: localize símbolo/linha exata, aplique patch mínimo e execute teste de reprodução determinístico.
    - **Mapeamento de Código / Descoberta (>3 arquivos)** -> Delegue para `context-mapper` ou `research`.
    - **Planejamento de Design / UI / UX / Apresentações** -> Delegue para `design-architect` ANTES de implementar para gerar o Design Blueprint (tokens, layout, estados, WCAG 2.2 AA e critérios visuais) que guiará o `code-implementer`.
    - **Navegação Web / Validação de UI Viva** -> Delegue imediatamente para `browser` (com `Model: "flash"` por padrão).

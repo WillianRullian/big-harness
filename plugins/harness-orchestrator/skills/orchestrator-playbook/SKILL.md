@@ -10,6 +10,12 @@ description: >-
 
 Use these patterns to maximize production quality while keeping the main orchestrator's context window lean.
 
+## Pattern 0: Agentless Fast-Path (Anti-Coordination-Tax)
+When a task is localized to **1–3 known files** or a clear single-module bug, avoid spawning multi-agent coordination loops:
+1. **Localize**: Jump directly to exact symbols/line ranges with `rg`/`Select-String` and targeted `read_file`.
+2. **Minimal Patch**: Apply the smallest clean edit respecting existing contracts.
+3. **Verify**: Run the targeted reproduction test or typecheck immediately.
+
 ## Pattern 1: Zero-Noise Codebase Discovery
 Instead of reading 10+ files in the main conversation, delegate to `context-mapper`:
 ```text
@@ -67,3 +73,9 @@ For interfaces, dashboards, redesigns, `DESIGN.md`, or slide decks:
 1. **Design Blueprint (`design-architect`)**: Reads project tokens/`DESIGN.md` and specifies aesthetic direction, palette/type tokens, grid, 5-state matrix, WCAG 2.2 AA compliance, and visual acceptance criteria.
 2. **Implement (`code-implementer`)**: Implements strictly from the Design Blueprint without inventing ad-hoc styles.
 3. **Visual & Code Verify (`browser` + `code-reviewer`)**: Validates live rendering across target viewports (zero overflow/console errors) and audits the diff.
+
+## Pattern 5: Reflexion & Compaction Handoff
+Before running `/compact` or switching models after a failed attempt, preserve a compact state block so requirements and eliminated hypotheses are never lost to context rot:
+- **Goal & Constraints**: active acceptance criteria (1–3 bullets).
+- **Reflexion Log**: `Hypothesis -> Evidence -> Eliminated` for failed attempts (never repeat a disproved fix).
+- **Next Action**: exact file, symbol, and verification command to run next.
