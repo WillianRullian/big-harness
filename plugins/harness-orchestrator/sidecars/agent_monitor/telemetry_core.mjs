@@ -1002,6 +1002,31 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
   const agents = [...buckets.values()];
   const isLive = Boolean(rootParsed.isSelfLive || agents.some((a) => a.status === 'ACTIVE'));
 
+  const alerts = [];
+  const netInOut = totals.inputTokens + totals.outputTokens;
+  if (netInOut >= 150000) {
+    alerts.push({
+      code: 'CONTEXT_BUDGET_HIGH',
+      severity: 'warn',
+      message: `Consumo líquido alto (${netInOut.toLocaleString('pt-BR')} tokens). Considere usar /compact para evitar context rot.`,
+    });
+  }
+  if (totals.turns >= 5 && (totals.inputTokens + totals.cacheReadTokens) >= 20000 && totals.cacheHitRatePct < 70) {
+    alerts.push({
+      code: 'CACHE_EFFICIENCY_LOW',
+      severity: 'warn',
+      message: `Eficiência de cache baixa (${totals.cacheHitRatePct}%). Evite reescrever arquivos inteiros ou variar o prefixo do contexto.`,
+    });
+  }
+  const editsSinceVerify = Number(rootParsed.hookState?.editsSinceVerify || 0);
+  if (editsSinceVerify > 0) {
+    alerts.push({
+      code: 'UNVERIFIED_EDITS',
+      severity: 'info',
+      message: `${editsSinceVerify} edição(ões) recente(s) sem execução subsequente de build/teste (run_command).`,
+    });
+  }
+
   return {
     conversationId: rootId,
     found: true,
@@ -1011,6 +1036,7 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
     currentPhase: rootParsed.currentPhase,
     isLive,
     subagentCount: linkedChildren.length,
+    alerts,
     hookState: rootParsed.hookState,
     totals,
     agents,

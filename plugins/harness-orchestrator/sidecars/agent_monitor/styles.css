@@ -631,6 +631,32 @@ button, select { font: inherit; color: inherit; }
   color: var(--am-fg-muted);
 }
 
+.alerts-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.alert-item {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--am-border);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.alert-warn {
+  background: var(--am-amber-bg);
+  border-color: var(--am-amber);
+  color: var(--am-fg);
+}
+
+.alert-info {
+  background: var(--am-blue-bg);
+  border-color: var(--am-blue);
+  color: var(--am-fg);
+}
+
 /* Footer */
 .footer {
   display: flex;

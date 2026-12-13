@@ -41,6 +41,13 @@ console.log(`  - Input New   : ${fmt(t.inputTokens)}`);
 console.log(`  - Cache Read  : ${fmt(t.cacheReadTokens)} (${t.cacheHitRatePct}% cache efficiency)`);
 console.log(`  - Output Gen  : ${fmt(t.outputTokens)}`);
 console.log(`Throughput      : Output Avg ${t.avgOutputTokSec} tok/s (Latest: ${t.latestOutputTokSec} tok/s) | Ctx Avg ${t.avgTotalTokSec} tok/s`);
+if (Array.isArray(p.alerts) && p.alerts.length > 0) {
+  console.log('');
+  console.log('--- ALERTS ---');
+  for (const al of p.alerts) {
+    console.log(`  [${String(al.severity || 'info').toUpperCase()}] ${al.code}: ${al.message}`);
+  }
+}
 console.log('');
 console.log('--- AGENTS & SUBAGENTS ---');
 console.table(

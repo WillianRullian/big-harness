@@ -110,6 +110,9 @@ function updateTelemetry(payload) {
     delegations: [],
     messages: [],
     definedSubagents: [],
+    editsSinceVerify: 0,
+    lastEditAt: 0,
+    lastVerifyAt: 0,
     updatedAt: now,
   };
 
@@ -152,6 +155,11 @@ function updateTelemetry(payload) {
     const args = payload.toolCall?.args || {};
     const stepIdx = Number.isFinite(payload.stepIdx) ? payload.stepIdx : null;
     prev.currentTool = toolName;
+
+    if (toolName === 'edit_file' || toolName === 'write_file') {
+      prev.editsSinceVerify = (Number(prev.editsSinceVerify) || 0) + 1;
+      prev.lastEditAt = now;
+    }
 
     if (toolName === 'invoke_subagent') {
       prev.delegations = appendDelegation(prev.delegations, {
@@ -204,6 +212,11 @@ function updateTelemetry(payload) {
     }
   } else if (event === 'PostToolUse') {
     prev.status = 'ACTIVE';
+    const postTool = String(payload.toolCall?.name || '');
+    if (postTool === 'run_command' && !payload.error) {
+      prev.editsSinceVerify = 0;
+      prev.lastVerifyAt = now;
+    }
     prev.currentTool = '';
   } else if (event === 'Stop') {
     prev.status = 'IDLE';

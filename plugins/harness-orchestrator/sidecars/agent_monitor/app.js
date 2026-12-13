@@ -226,12 +226,24 @@
 
     if (!p) {
       $('subtitle').textContent = 'Nenhuma transcrição de agente encontrada ainda.';
+      $('alerts-banner').classList.add('hidden');
+      $('alerts-banner').innerHTML = '';
       $('agents-active-section').classList.add('hidden');
       $('agents-standby-section').classList.add('hidden');
       $('agents-empty').classList.remove('hidden');
       $('turns-empty').classList.remove('hidden');
       return;
     }
+
+    const alertsEl = $('alerts-banner');
+    const alerts = Array.isArray(p.alerts) ? p.alerts : [];
+    alertsEl.classList.toggle('hidden', alerts.length === 0);
+    alertsEl.innerHTML = alerts
+      .map(
+        (al) =>
+          `<div class="alert-item alert-${escapeHtml(al.severity === 'warn' ? 'warn' : 'info')}">${escapeHtml(al.message)}</div>`
+      )
+      .join('');
 
     const t = p.totals;
     const netTokens = t.inputTokens + t.outputTokens;
