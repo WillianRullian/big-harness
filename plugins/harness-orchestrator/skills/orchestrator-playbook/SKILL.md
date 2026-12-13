@@ -68,14 +68,19 @@ For high-assurance feature delivery:
 3. **Test (`test-engineer`)**: Adds unit/edge-case tests and verifies the suite passes.
 4. **Verify (`code-reviewer`)**: Audits `git diff` independently and returns `APPROVED` or `CHANGES_REQUESTED`.
 
-## Pattern 4: Design-First UI & Deck Pipeline
-For interfaces, dashboards, redesigns, `DESIGN.md`, or slide decks:
-1. **Design Blueprint (`design-architect`)**: Reads project tokens/`DESIGN.md` and specifies aesthetic direction, palette/type tokens, grid, 5-state matrix, WCAG 2.2 AA compliance, and visual acceptance criteria.
-2. **Implement (`code-implementer`)**: Implements strictly from the Design Blueprint without inventing ad-hoc styles.
-3. **Visual & Code Verify (`browser` + `code-reviewer`)**: Validates live rendering across target viewports (zero overflow/console errors) and audits the diff.
+## Pattern 4: Design-First & Data-First Pipelines
+- **UI / Dashboards / Decks**: `design-architect` (Design Blueprint) -> `code-implementer` -> `browser` + `code-reviewer`.
+- **Schemas / Migrations / Seeds**: `data-architect` (zero-downtime Data Architecture Blueprint) -> `code-implementer` -> `test-engineer` + `security-auditor`.
 
 ## Pattern 5: Reflexion & Compaction Handoff
 Before running `/compact` or switching models after a failed attempt, preserve a compact state block so requirements and eliminated hypotheses are never lost to context rot:
 - **Goal & Constraints**: active acceptance criteria (1–3 bullets).
 - **Reflexion Log**: `Hypothesis -> Evidence -> Eliminated` for failed attempts (never repeat a disproved fix).
 - **Next Action**: exact file, symbol, and verification command to run next.
+
+## Pattern 6: Cross-Session Workspace Handoff (`.agents/HANDOFF.md`)
+For multi-session projects, maintain an on-demand `.agents/HANDOFF.md` in the workspace root (zero always-on token cost until read) before ending a long session:
+- **Current Goal & Scope**: active milestone and non-negotiable constraints.
+- **Decisions Made**: architectural/API choices already locked in (with file paths).
+- **Eliminated Hypotheses**: failed approaches so the next session never repeats them.
+- **Next Action**: exact file, symbol, and verification command to resume from.

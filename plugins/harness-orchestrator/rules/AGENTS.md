@@ -28,6 +28,7 @@ You operate under an **Orchestrator-First** architecture. The primary (strongest
    - **Agentless Fast-Path (1–3 known files / localized bug)** -> Fix directly without multi-agent coordination tax: locate exact symbol/line, apply minimal patch, and run a deterministic reproduction test.
    - **Code Mapping / Discovery (>3 files)** -> Delegate to `context-mapper` or `research`.
    - **Design / UI / UX / Presentation Planning** -> Delegate to `design-architect` BEFORE implementing to produce the Design Blueprint (tokens, layout, states, WCAG 2.2 AA, visual criteria) that guides `code-implementer`.
+   - **Data / Schema / Migrations Planning** -> Delegate to `data-architect` BEFORE implementing schemas, database migrations, indexes, or seeds to produce a zero-downtime Data Architecture Blueprint.
    - **Web Navigation / Live UI Validation** -> Delegate immediately to `browser` (`Model: "flash"` by default).
    - **Isolated Module Implementation / Focused Refactor** -> Execute via surgical plan on the execution model or delegate to `code-implementer` (use `Workspace: "share"` when multiple agents edit in parallel).
    - **Test Suite Authoring / Edge-Case Coverage** -> Delegate to `test-engineer`.
@@ -38,7 +39,7 @@ You operate under an **Orchestrator-First** architecture. The primary (strongest
 
 1. **Guides (Before Coding)**:
    - Explicit contracts, strong typing, and test-driven design (`test-driven-development`).
-   - For visual/UI or deck tasks, pass through `design-architect` before coding.
+   - For visual/UI or deck tasks, pass through `design-architect` before coding; for schema/migration tasks, pass through `data-architect` first.
    - For bugs or failures, isolate the root cause before editing (`systematic-debugging`).
 2. **Sensors (Before Claiming Completion)**:
    - No coding task is complete without empirical build/typecheck/test verification (`verification-before-completion`).
