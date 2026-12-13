@@ -45,8 +45,8 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 | **`doc-coauthoring`** | Coautoria estruturada em 3 estágios para RFCs, PRDs, ADRs e especificações técnicas. | [SKILL.md](./skills/doc-coauthoring/SKILL.md) |
 | **`document-processing`** | Geração, extração e verificação programática de PDF, DOCX, XLSX e PPTX. | [SKILL.md](./skills/document-processing/SKILL.md) |
 | **`presentation-deck`** | Arquitetura *spec-first* (`deck-spec.json`) com 5 templates modernos anti-AI (`modern-templates.md`), 8 arquétipos assimétricos, sensor de ritmo/anti-slop e Web Deck / PPTX editável. | [SKILL.md](./skills/presentation-deck/SKILL.md) |
-| **`api-and-database-design`** | Contratos REST/RPC idempotentes, migrations *expand-and-contract*, índices e prevenção de N+1. | [SKILL.md](./skills/api-and-database-design/SKILL.md) |
-| **`git-and-release-hygiene`** | Conventional Commits granulares, auditoria pré-push de segredos/PII, SemVer e checklist de release. | [SKILL.md](./skills/git-and-release-hygiene/SKILL.md) |
+| **`api-and-database-design`** | Contratos REST/RPC idempotentes, migrations *expand-and-contract*, índices, prevenção de N+1 e sensor [`audit-sql-migrations.mjs`](./skills/api-and-database-design/scripts/audit-sql-migrations.mjs). | [SKILL.md](./skills/api-and-database-design/SKILL.md) |
+| **`git-and-release-hygiene`** | Conventional Commits granulares, auditoria pré-push de segredos/PII ([`audit-diff.mjs`](./skills/git-and-release-hygiene/scripts/audit-diff.mjs)), SemVer e checklist de release. | [SKILL.md](./skills/git-and-release-hygiene/SKILL.md) |
 
 ---
 
@@ -138,9 +138,10 @@ Para evoluir suas skills, subagentes e o Agent Monitor continuamente:
 1. **Abra este diretório como Workspace/Projeto ativo** no Antigravity (ou no VS Code):
    - A regra [`AGENTS.md`](./AGENTS.md) é carregada automaticamente para orientar edições e commits.
    - O hook nativo [`.agents/hooks.json`](./.agents/hooks.json) valida o repositório automaticamente antes de qualquer `git commit` executado pelo agente (100% em Node.js).
-2. **Validação manual, testes e análise de traces a qualquer momento**:
+2. **Validação manual, auditoria de contexto/gatilhos, testes e análise de traces a qualquer momento**:
    ```bash
    node ./scripts/validate.mjs
+   node ./scripts/audit-skills.mjs
    node --test ./scripts/tests/*.test.mjs
    node ./scripts/analyze-traces.mjs
    ```
