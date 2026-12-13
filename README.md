@@ -1,6 +1,6 @@
 # big-harness
 
-Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **15 skills curadas e 100% offline**, **6 subagentes especialistas**, **hooks de telemetria** e painel ao vivo **Agent & Token Monitor**.
+Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **17 skills curadas e 100% offline**, **7 subagentes especialistas**, **hooks de telemetria**, analisador de traces e painel ao vivo **Agent & Token Monitor**.
 
 ---
 
@@ -13,7 +13,7 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 
 ---
 
-## Catálogo de Skills (15 Skills)
+## Catálogo de Skills (17 Skills)
 
 ### 1. Core de Engenharia de Software
 | Skill | Descrição | Arquivo |
@@ -45,6 +45,8 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 | **`doc-coauthoring`** | Coautoria estruturada em 3 estágios para RFCs, PRDs, ADRs e especificações técnicas. | [SKILL.md](./skills/doc-coauthoring/SKILL.md) |
 | **`document-processing`** | Geração, extração e verificação programática de PDF, DOCX, XLSX e PPTX. | [SKILL.md](./skills/document-processing/SKILL.md) |
 | **`presentation-deck`** | Arquitetura *spec-first* (`deck-spec.json`) com 5 templates modernos anti-AI (`modern-templates.md`), 8 arquétipos assimétricos, sensor de ritmo/anti-slop e Web Deck / PPTX editável. | [SKILL.md](./skills/presentation-deck/SKILL.md) |
+| **`api-and-database-design`** | Contratos REST/RPC idempotentes, migrations *expand-and-contract*, índices e prevenção de N+1. | [SKILL.md](./skills/api-and-database-design/SKILL.md) |
+| **`git-and-release-hygiene`** | Conventional Commits granulares, auditoria pré-push de segredos/PII, SemVer e checklist de release. | [SKILL.md](./skills/git-and-release-hygiene/SKILL.md) |
 
 ---
 
@@ -53,12 +55,13 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/README.md):
 
 - **Regra Global Always-On**: [`rules/AGENTS.md`](./plugins/harness-orchestrator/rules/AGENTS.md)
-- **6 Subagentes Especialistas (`agents/`)**:
+- **7 Subagentes Especialistas (`agents/`)**:
 
 | Subagente | Papel no Harness | Permissões (`tools`) |
 | :--- | :--- | :--- |
 | **`context-mapper`** | Explorador somente-leitura; devolve mapas compactos (até ~400 palavras). | `read_file`, `run_command`, `search_web` |
 | **`design-architect`** | Planejador de Design Engineering & UI/UX; gera Design Blueprints completos antes da implementação. | `read_file`, `run_command`, `search_web` |
+| **`data-architect`** | Arquiteto de dados somente-leitura; gera Data Architecture Blueprints (*expand-and-contract*, índices, N+1, seeds). | `read_file`, `run_command`, `search_web` |
 | **`code-implementer`** | Executor cirúrgico focado em escopo estrito e verificação local. | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` |
 | **`test-engineer`** | Criação e execução de suítes de testes e cobertura de bordas. | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` |
 | **`code-reviewer`** | Sensor independente de `git diff` (`APPROVED` / `CHANGES_REQUESTED`). | `read_file`, `run_command` |
@@ -73,7 +76,7 @@ Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/R
 ## Como Instalar em Outras Máquinas
 
 ### Opção A — Ambiente Completo no Antigravity (Windows PowerShell)
-Instala as **14 skills globais** (+ `orchestrator-playbook` no plugin = **15 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor**:
+Instala as **16 skills globais** (+ `orchestrator-playbook` no plugin = **17 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor**:
 
 ```powershell
 git clone https://github.com/WillianRullian/big-harness.git
@@ -135,9 +138,11 @@ Para evoluir suas skills, subagentes e o Agent Monitor continuamente:
 1. **Abra este diretório como Workspace/Projeto ativo** no Antigravity (ou no VS Code):
    - A regra [`AGENTS.md`](./AGENTS.md) é carregada automaticamente para orientar edições e commits.
    - O hook nativo [`.agents/hooks.json`](./.agents/hooks.json) valida o repositório automaticamente antes de qualquer `git commit` executado pelo agente (100% em Node.js).
-2. **Validação manual a qualquer momento**:
+2. **Validação manual, testes e análise de traces a qualquer momento**:
    ```bash
    node ./scripts/validate.mjs
+   node --test ./scripts/tests/*.test.mjs
+   node ./scripts/analyze-traces.mjs
    ```
 3. **Puxar alterações feitas direto em `$HOME/.gemini/config/` para o repositório**:
    - Windows: `.\scripts\sync-from-local.ps1`
