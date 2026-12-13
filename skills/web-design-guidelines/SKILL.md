@@ -1,9 +1,10 @@
 ---
 name: web-design-guidelines
 description: >-
-  Use this skill when auditing or implementing web pages, forms, navigation, metadata/SEO,
-  and frontend architecture. Enforces accessibility (a11y), semantic HTML, keyboard
-  navigation, compositor-safe motion, and rendering performance best practices.
+  Use this skill for semantic HTML, WCAG/ARIA accessibility, keyboard navigation,
+  form labeling, CLS/network-waterfall rendering performance, and technical SEO /
+  Open Graph metadata on web pages. Focuses on web engineering compliance and
+  standards (use `frontend-design` for visual direction, `DESIGN.md`, and aesthetic craft).
 ---
 
 # Web Engineering, Accessibility & Metadata Guidelines
