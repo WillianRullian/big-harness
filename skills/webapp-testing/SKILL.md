@@ -12,14 +12,14 @@ Verify web applications through real browser execution rather than assuming UI c
 
 ## Verification Workflow
 
-1. **Server Startup & Readiness**
-   - Ensure the local dev or preview server is running and listening on its target port before launching browser checks.
+1. **Server Startup, Loopback & Teardown**
+   - Bind local dev/preview servers strictly to `127.0.0.1`, poll the port until ready (avoid blind fixed sleeps), and **always tear down** the background server process after checks finish (on Windows, ensure child processes are stopped cleanly).
 
 2. **Browser Subagent / E2E Inspection**
    - Delegate live UI interaction and visual verification to the `browser` subagent (or run Playwright tests if the repository includes an E2E suite).
-   - Define a clear completion condition and list the exact user flows to exercise.
+   - Define a clear completion condition and list the exact user flows to exercise; never expose production URLs or real user credentials in test scripts or logs.
 
 3. **Critical Checks on Every Flow**
    - **Zero uncaught console/page errors**: Inspect browser console logs and failed network requests (`4xx`/`5xx`).
-   - **Interactive journey validation**: Test real form submissions, navigation transitions, state persistence, and error handling.
-   - **Visual & layout sanity**: Confirm no overlapping text, broken images, or cut-off buttons across target viewport sizes.
+   - **Interactive journey & auth boundaries**: Test real form submissions, navigation transitions, state persistence, error handling, and unauthorized/unauthenticated boundary paths.
+   - **Visual & layout sanity (Desktop + Mobile)**: Confirm no overlapping text, broken images, horizontal overflow, or cut-off buttons on both desktop (`>=1280px`) and mobile (`~375px`) viewports.
