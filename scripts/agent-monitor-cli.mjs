@@ -34,7 +34,7 @@ const p = snapshot.primary;
 const t = p.totals;
 const netTotal = t.inputTokens + t.outputTokens;
 
-console.log(`Session ID      : ${p.conversationId}`);
+console.log(`Session ID      : ${p.conversationId} | Subagents Linked: ${p.subagentCount || 0}`);
 console.log(`Selected Model  : ${p.selectedModel} | Current Phase: ${p.currentPhase} | Live: ${p.isLive ? 'ACTIVE' : 'IDLE'}`);
 console.log(`Total Used      : ${fmt(t.totalTokens)} tokens (Net In+Out: ${fmt(netTotal)})`);
 console.log(`  - Input New   : ${fmt(t.inputTokens)}`);
@@ -59,9 +59,9 @@ console.table(
   }))
 );
 
-console.log('--- RECENT TURNS (LAST 8) ---');
+console.log('--- RECENT TURNS (LAST 12) ---');
 console.table(
-  p.recentTurns.slice(0, 8).map((r) => ({
+  p.recentTurns.slice(0, 12).map((r) => ({
     Step: `#${r.stepIndex}`,
     Agent: r.agentLabel,
     Model: r.model,

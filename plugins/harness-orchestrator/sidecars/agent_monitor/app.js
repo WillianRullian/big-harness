@@ -68,10 +68,13 @@
   function renderConversations(list, activeId) {
     const sel = $('conv-select');
     const target = selectedConvId || activeId || '';
-    const nextOptions = (list || []).map((c) => ({
-      value: c.conversationId,
-      label: `${c.conversationId.slice(0, 8)} · ${c.selectedModel} (${fmt(c.totals.totalTokens)})`,
-    }));
+    const nextOptions = (list || []).map((c) => {
+      const subSuffix = c.subagentCount > 0 ? ` · ${c.subagentCount} sub` : '';
+      return {
+        value: c.conversationId,
+        label: `${c.conversationId.slice(0, 8)} · ${c.selectedModel}${subSuffix} (${fmt(c.totals.totalTokens)})`,
+      };
+    });
 
     const sig = JSON.stringify(nextOptions) + '|' + target;
     if (sel.dataset.sig === sig) return;
@@ -87,11 +90,33 @@
     }
   }
 
+  function renderInstanceRow(inst) {
+    const label = inst.role || (inst.conversationId ? inst.conversationId.slice(0, 8) : 'instância');
+    const detail = inst.status === 'ACTIVE' && inst.currentTool
+      ? `Executando: ${inst.currentTool}`
+      : `${inst.turns} turnos · ${fmt(inst.totalTokens)} tok`;
+    return `
+      <div class="instance-row">
+        <div class="instance-main">
+          <span class="instance-role">${escapeHtml(label)}</span>
+          <span class="instance-meta">${escapeHtml(detail)} · ${escapeHtml(inst.model || 'inherit')}</span>
+        </div>
+        <span class="status-tag status-${escapeHtml(inst.status)}">${escapeHtml(inst.status)}</span>
+      </div>
+    `;
+  }
+
   function renderAgentCard(a, sessionTotal) {
     const sharePct = sessionTotal > 0 ? Math.min(100, Math.round((a.totalTokens / sessionTotal) * 100)) : 0;
     const turnsText = a.delegatedCalls > 0
       ? `${a.turns} turnos · ${a.delegatedCalls} deleg.`
       : `${a.turns} turnos`;
+    const activityText = a.status === 'ACTIVE' && a.currentTool
+      ? `Executando: ${a.currentTool}`
+      : (a.lastActivity || a.role || 'Sem atividade registrada');
+    const instancesHtml = Array.isArray(a.instances) && a.instances.length > 0
+      ? `<div class="agent-instances">${a.instances.map(renderInstanceRow).join('')}</div>`
+      : '';
 
     return `
       <article class="agent-card">
@@ -102,7 +127,7 @@
           </div>
           <span class="model-chip" title="${escapeHtml(a.model)}">${escapeHtml(a.model)}</span>
         </div>
-        <p class="agent-activity">${escapeHtml(a.lastActivity || a.role || 'Sem atividade registrada')} · ${escapeHtml(turnsText)}</p>
+        <p class="agent-activity">${escapeHtml(activityText)} · ${escapeHtml(turnsText)}</p>
         <div class="share-track" title="${sharePct}% dos tokens da sessão">
           <span class="share-fill" style="width: ${sharePct}%"></span>
         </div>
@@ -132,6 +157,7 @@
             <span class="metric-v">${fmt(a.totalTokens)}</span>
           </div>
         </div>
+        ${instancesHtml}
       </article>
     `;
   }
@@ -237,8 +263,12 @@
     $('kpi-cache-sub').textContent = `${fmt(t.cacheReadTokens)} reaproveitados`;
 
     const activeAgents = p.agents.filter((a) => a.status === 'ACTIVE');
-    const engagedAgents = p.agents.filter((a) => a.turns > 0 || a.delegatedCalls > 0 || a.status === 'ACTIVE');
-    const standbyAgents = p.agents.filter((a) => a.status === 'STANDBY' && a.turns === 0 && a.delegatedCalls === 0);
+    const engagedAgents = p.agents.filter(
+      (a) => a.turns > 0 || a.delegatedCalls > 0 || a.status === 'ACTIVE' || (Array.isArray(a.instances) && a.instances.length > 0)
+    );
+    const standbyAgents = p.agents.filter(
+      (a) => a.status === 'STANDBY' && a.turns === 0 && a.delegatedCalls === 0 && (!a.instances || a.instances.length === 0)
+    );
 
     $('kpi-active').textContent = `${activeAgents.length} / ${p.agents.length}`;
     $('kpi-active-sub').textContent = `${engagedAgents.length} atuaram na sessão`;

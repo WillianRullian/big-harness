@@ -1,8 +1,10 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const ACTIVE_THRESHOLD_MS = 15000;
+const HOOK_LIVE_TTL_MS = 120000;
 const MAX_MEASURED_GAP_SEC = 300;
 const MIN_STEP_SEC = 0.5;
 
@@ -10,6 +12,7 @@ const BUILTIN_SUBAGENTS = [
   { name: 'browser', kind: 'builtin', defaultModel: 'flash', tools: 'Webview UI Automation' },
   { name: 'research', kind: 'builtin', defaultModel: 'inherit', tools: 'Read-only Discovery' },
   { name: 'image-generator', kind: 'builtin', defaultModel: 'inherit', tools: 'Image Generation' },
+  { name: 'self', kind: 'builtin', defaultModel: 'inherit', tools: 'Inherited Agent Context' },
 ];
 
 export function unquote(v) {
@@ -39,46 +42,159 @@ export function findAppDataDir() {
   return existsSync(join(fallback, 'brain')) ? fallback : null;
 }
 
-export function readTelemetryState(appDataDir) {
-  const candidates = [
+export function resolveCompactTranscriptPath(transcriptPath) {
+  if (!transcriptPath) return '';
+  if (basename(transcriptPath) === 'transcript_full.jsonl') {
+    const compact = join(dirname(transcriptPath), 'transcript.jsonl');
+    if (existsSync(compact)) return compact;
+  }
+  return transcriptPath;
+}
+
+function mergeConversationHookState(existing, incoming) {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  const newer = (incoming.updatedAt || 0) >= (existing.updatedAt || 0) ? incoming : existing;
+  const older = newer === incoming ? existing : incoming;
+
+  const delegMap = new Map();
+  for (const d of [...(older.delegations || []), ...(newer.delegations || [])]) {
+    if (!d) continue;
+    const key = `${d.stepIdx ?? ''}|${d.toolName || 'invoke_subagent'}|${d.typeName || ''}|${d.role || ''}`;
+    delegMap.set(key, d);
+  }
+
+  const durMap = new Map();
+  for (const item of [...(older.invocationDurationsMs || []), ...(newer.invocationDurationsMs || [])]) {
+    if (!item) continue;
+    const key = `${item.initialNumSteps ?? ''}|${item.invocationNum ?? ''}|${item.at ?? ''}`;
+    durMap.set(key, item);
+  }
+
+  const definedMap = new Map();
+  for (const ds of [...(older.definedSubagents || []), ...(newer.definedSubagents || [])]) {
+    if (ds?.name) definedMap.set(ds.name, ds);
+  }
+
+  return {
+    ...older,
+    ...newer,
+    invocationNum: Math.max(Number(older.invocationNum) || 0, Number(newer.invocationNum) || 0),
+    delegations: [...delegMap.values()].slice(-100),
+    invocationDurationsMs: [...durMap.values()].slice(-120),
+    definedSubagents: [...definedMap.values()].slice(-50),
+  };
+}
+
+export function readTelemetryState(appDataDir, useGlobalFallback = true) {
+  const merged = { version: 2, updatedAt: 0, conversations: {} };
+
+  const legacyCandidates = [
     appDataDir ? join(appDataDir, 'scratch', 'telemetry_state.json') : '',
-    join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state.json'),
+    useGlobalFallback ? join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state.json') : '',
   ].filter(Boolean);
 
-  for (const p of candidates) {
+  for (const p of [...new Set(legacyCandidates)]) {
     try {
-      if (existsSync(p)) {
-        const parsed = JSON.parse(readFileSync(p, 'utf-8'));
-        if (parsed && typeof parsed === 'object') return parsed;
+      if (!existsSync(p)) continue;
+      const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && parsed.conversations) {
+        for (const [id, conv] of Object.entries(parsed.conversations)) {
+          merged.conversations[id] = mergeConversationHookState(merged.conversations[id], conv);
+        }
+        merged.updatedAt = Math.max(merged.updatedAt, Number(parsed.updatedAt) || 0);
       }
     } catch {
       // ignore transient lock
     }
   }
-  return { version: 1, updatedAt: 0, conversations: {} };
+
+  const dirCandidates = [
+    process.env.HARNESS_TELEMETRY_DIR || '',
+    appDataDir ? join(appDataDir, 'scratch', 'telemetry_state') : '',
+    useGlobalFallback ? join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state') : '',
+  ].filter(Boolean);
+
+  for (const dir of [...new Set(dirCandidates)]) {
+    try {
+      if (!existsSync(dir)) continue;
+      for (const file of readdirSync(dir)) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(join(dir, file), 'utf-8'));
+          const id = parsed?.conversationId || file.replace(/\.json$/, '');
+          if (id && parsed && typeof parsed === 'object') {
+            merged.conversations[id] = mergeConversationHookState(merged.conversations[id], parsed);
+            merged.updatedAt = Math.max(merged.updatedAt, Number(parsed.updatedAt) || 0);
+          }
+        } catch {
+          // ignore transient file lock
+        }
+      }
+    } catch {
+      // ignore inaccessible state dir
+    }
+  }
+
+  return merged;
 }
 
-export function readConfiguredRoster() {
-  const agentsDir = join(homedir(), '.gemini', 'config', 'plugins', 'harness-orchestrator', 'agents');
+export function readConfiguredRoster(configDir = join(homedir(), '.gemini', 'config'), extraDefined = []) {
+  const pluginsDir = join(configDir, 'plugins');
   const roster = [];
+  const seen = new Set();
+
   try {
-    for (const file of readdirSync(agentsDir)) {
-      if (!file.endsWith('.md')) continue;
-      const raw = readFileSync(join(agentsDir, file), 'utf-8');
-      const nameMatch = raw.match(/^name:\s*(.+)$/m);
-      const toolsMatch = raw.match(/^tools:\s*\[(.+)\]$/m);
-      const name = nameMatch ? nameMatch[1].trim() : file.replace(/\.md$/, '');
-      roster.push({
-        name,
-        kind: 'plugin',
-        defaultModel: 'inherit',
-        tools: toolsMatch ? toolsMatch[1].trim() : 'default',
-      });
+    if (existsSync(pluginsDir)) {
+      for (const pluginName of readdirSync(pluginsDir)) {
+        const agentsDir = join(pluginsDir, pluginName, 'agents');
+        try {
+          if (!existsSync(agentsDir)) continue;
+          for (const file of readdirSync(agentsDir)) {
+            if (!file.endsWith('.md')) continue;
+            const raw = readFileSync(join(agentsDir, file), 'utf-8');
+            const nameMatch = raw.match(/^name:\s*(.+)$/m);
+            const toolsMatch = raw.match(/^tools:\s*\[(.+)\]$/m);
+            const name = nameMatch ? nameMatch[1].trim() : file.replace(/\.md$/, '');
+            if (seen.has(name)) continue;
+            seen.add(name);
+            roster.push({
+              name,
+              kind: 'plugin',
+              plugin: pluginName,
+              defaultModel: 'inherit',
+              tools: toolsMatch ? toolsMatch[1].trim() : 'default',
+            });
+          }
+        } catch {
+          // ignore inaccessible plugin agents dir
+        }
+      }
     }
   } catch {
-    // fallback if agents dir is inaccessible
+    // fallback if plugins dir is inaccessible
   }
-  return [...roster, ...BUILTIN_SUBAGENTS];
+
+  for (const b of BUILTIN_SUBAGENTS) {
+    if (!seen.has(b.name)) {
+      seen.add(b.name);
+      roster.push(b);
+    }
+  }
+
+  for (const d of extraDefined) {
+    if (d?.name && !seen.has(d.name)) {
+      seen.add(d.name);
+      roster.push({
+        name: d.name,
+        kind: 'defined',
+        defaultModel: 'inherit',
+        tools: d.description || 'Dynamic subagent',
+      });
+    }
+  }
+
+  return roster;
 }
 
 function emptyBucket(id, label, role, model) {
@@ -88,6 +204,7 @@ function emptyBucket(id, label, role, model) {
     role,
     model,
     status: 'STANDBY',
+    currentTool: '',
     turns: 0,
     delegatedCalls: 0,
     inputTokens: 0,
@@ -106,6 +223,7 @@ function emptyBucket(id, label, role, model) {
     lastActivity: '',
     lastTool: '',
     lastStepAt: 0,
+    instances: [],
   };
 }
 
@@ -125,248 +243,7 @@ function finalizeBucket(b) {
   return b;
 }
 
-function parseModelSelection(text, currentModel) {
-  const m = String(text || '').match(/`Model Selection` from .*? to ([^.\n<]+)/i);
-  return m ? m[1].trim() : currentModel;
-}
-
-function parseTimestampMs(iso) {
-  if (!iso) return 0;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function resolveStepDurationSec(steps, index, fileMtimeMs, hookDurationByStep) {
-  const step = steps[index];
-  const stepIdx = step.step_index;
-  if (hookDurationByStep.has(stepIdx)) {
-    return { sec: Math.max(MIN_STEP_SEC, hookDurationByStep.get(stepIdx) / 1000), source: 'hook' };
-  }
-
-  const startMs = parseTimestampMs(step.created_at);
-  if (!startMs) return { sec: 0, source: 'unmeasured' };
-
-  const next = steps[index + 1];
-  if (next) {
-    const nextMs = parseTimestampMs(next.created_at);
-    if (nextMs > startMs && next.type !== 'USER_INPUT') {
-      const delta = (nextMs - startMs) / 1000;
-      if (delta <= MAX_MEASURED_GAP_SEC) {
-        return { sec: Math.max(MIN_STEP_SEC, delta), source: 'step_delta' };
-      }
-    }
-    return { sec: 0, source: 'unmeasured' };
-  }
-
-  // Last step in transcript: use mtime only if written shortly after step creation
-  if (fileMtimeMs > startMs) {
-    const delta = (fileMtimeMs - startMs) / 1000;
-    if (delta <= 60) {
-      return { sec: Math.max(MIN_STEP_SEC, delta), source: 'mtime' };
-    }
-  }
-  return { sec: 0, source: 'unmeasured' };
-}
-
-export function analyzeTranscript(transcriptPath, hookConvState = null, roster = []) {
-  let raw;
-  let mtimeMs = 0;
-  try {
-    mtimeMs = statSync(transcriptPath).mtimeMs;
-    raw = readFileSync(transcriptPath, 'utf-8');
-  } catch (err) {
-    return { error: err?.message || 'Unable to read transcript', found: false };
-  }
-
-  const steps = [];
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === 'object') steps.push(parsed);
-    } catch {
-      // Ignore partial final line
-    }
-  }
-
-  const hookDurationByStep = new Map();
-  if (Array.isArray(hookConvState?.invocationDurationsMs)) {
-    for (const item of hookConvState.invocationDurationsMs) {
-      if (Number.isFinite(item?.initialNumSteps) && Number.isFinite(item?.durationMs)) {
-        hookDurationByStep.set(item.initialNumSteps, item.durationMs);
-      }
-    }
-  }
-
-  let selectedModel = 'Default';
-  let currentPhase = 'Planner';
-  const buckets = new Map();
-  const delegations = [];
-  const recentTurns = [];
-
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
-    if (step.type === 'USER_INPUT') {
-      selectedModel = parseModelSelection(step.content, selectedModel);
-      currentPhase = 'Planner';
-      continue;
-    }
-
-    if (step.type === 'SYSTEM_MESSAGE') {
-      const txt = String(step.content || '');
-      if (txt.includes('Plan mode is off')) {
-        currentPhase = 'Executor';
-      } else if (txt.includes('Plan mode is on') || txt.includes('enter_plan_mode')) {
-        currentPhase = 'Planner';
-      }
-      continue;
-    }
-
-    if (step.type !== 'PLANNER_RESPONSE') continue;
-
-    const isOrchestrator = /orchestrator/i.test(selectedModel);
-    const agentId = isOrchestrator ? `orchestrator-${currentPhase.toLowerCase()}` : 'main-agent';
-    const agentLabel = isOrchestrator ? `Orquestrador (${currentPhase})` : 'Agente Principal';
-    const roleDesc = currentPhase === 'Planner' ? 'Arquitetura, Plano & Orquestração' : 'Execução & Validação';
-    const modelLabel = isOrchestrator
-      ? `${selectedModel} · ${currentPhase}`
-      : (hookConvState?.modelName && hookConvState.modelName !== 'auto' ? hookConvState.modelName : selectedModel);
-
-    if (!buckets.has(agentId)) {
-      buckets.set(agentId, emptyBucket(agentId, agentLabel, roleDesc, modelLabel));
-    }
-    const bucket = buckets.get(agentId);
-    bucket.model = modelLabel;
-
-    const inTok = Number(step.input_tokens) || 0;
-    const cacheTok = Number(step.cache_read_tokens) || 0;
-    const outTok = Number(step.output_tokens) || 0;
-    const stepTotalTok = inTok + cacheTok + outTok;
-
-    const { sec: durSec, source: durSource } = resolveStepDurationSec(steps, i, mtimeMs, hookDurationByStep);
-    const outTokSec = durSec > 0 ? outTok / durSec : 0;
-    const totalTokSec = durSec > 0 ? stepTotalTok / durSec : 0;
-
-    bucket.turns += 1;
-    bucket.inputTokens += inTok;
-    bucket.cacheReadTokens += cacheTok;
-    bucket.outputTokens += outTok;
-    bucket.lastStepAt = parseTimestampMs(step.created_at);
-
-    if (durSec > 0) {
-      bucket.measuredDurationSec += durSec;
-      bucket.measuredOutputTokens += outTok;
-      bucket.measuredContextTokens += stepTotalTok;
-      bucket.lastDurationSec = durSec;
-      bucket.lastOutputTokSec = outTokSec;
-      bucket.lastTotalTokSec = totalTokSec;
-      if (outTokSec > bucket.peakOutputTokSec) bucket.peakOutputTokSec = outTokSec;
-    }
-
-    const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-    const toolNames = calls.map((c) => c?.name).filter(Boolean);
-    bucket.lastTool = toolNames.length ? toolNames.join(', ') : 'Resposta final';
-    bucket.lastActivity = `Step #${step.step_index}: ${bucket.lastTool}`;
-
-    for (const tc of calls) {
-      if (tc?.name === 'invoke_subagent') {
-        const args = tc.args || {};
-        const subType = unquote(args.TypeName || 'self');
-        const subRole = unquote(args.Role || '');
-        const subModel = unquote(args.Model || 'inherit') || 'inherit';
-        delegations.push({
-          stepIndex: step.step_index,
-          at: step.created_at || '',
-          typeName: subType,
-          role: subRole,
-          model: subModel,
-          workspace: unquote(args.Workspace || 'inherit') || 'inherit',
-        });
-        if (!buckets.has(subType)) {
-          buckets.set(subType, emptyBucket(subType, subType, subRole || 'Subagente Delegado', subModel));
-        }
-        const subB = buckets.get(subType);
-        subB.delegatedCalls += 1;
-        subB.model = subModel === 'inherit' ? `${selectedModel} (inherit)` : subModel;
-        subB.lastActivity = `Delegado no Step #${step.step_index} (${subRole || subType})`;
-        subB.lastStepAt = parseTimestampMs(step.created_at);
-      } else if (tc?.name === 'exit_plan_mode') {
-        currentPhase = 'Executor';
-      } else if (tc?.name === 'enter_plan_mode') {
-        currentPhase = 'Planner';
-      }
-    }
-
-    recentTurns.push({
-      stepIndex: step.step_index,
-      createdAt: step.created_at || '',
-      agentId,
-      agentLabel,
-      model: modelLabel,
-      inputTokens: inTok,
-      cacheReadTokens: cacheTok,
-      outputTokens: outTok,
-      totalTokens: stepTotalTok,
-      durationSec: Number(durSec.toFixed(2)),
-      durationSource: durSource,
-      outputTokSec: Number(outTokSec.toFixed(1)),
-      totalTokSec: Number(totalTokSec.toFixed(1)),
-      tools: toolNames,
-    });
-  }
-
-  // Determine live status of active vs idle agents
-  const now = Date.now();
-  const lastStep = steps[steps.length - 1];
-  const hookUpdatedAgoMs = hookConvState?.updatedAt ? now - hookConvState.updatedAt : Infinity;
-  const transcriptUpdatedAgoMs = mtimeMs ? now - mtimeMs : Infinity;
-  const isConvLive =
-    hookConvState?.status === 'ACTIVE' && hookUpdatedAgoMs < 120000
-      ? true
-      : (lastStep?.type === 'PLANNER_RESPONSE' && Array.isArray(lastStep?.tool_calls) && lastStep.tool_calls.length > 0 && transcriptUpdatedAgoMs < ACTIVE_THRESHOLD_MS)
-        || (lastStep?.type === 'GENERIC' && transcriptUpdatedAgoMs < ACTIVE_THRESHOLD_MS);
-
-  const lastTurn = recentTurns[recentTurns.length - 1];
-  for (const [id, b] of buckets.entries()) {
-    if (isConvLive && lastTurn && lastTurn.agentId === id) {
-      b.status = 'ACTIVE';
-    } else if (b.turns > 0 || b.delegatedCalls > 0) {
-      b.status = 'IDLE';
-    }
-    finalizeBucket(b);
-  }
-
-  // Merge hook delegations if any newer than transcript
-  if (Array.isArray(hookConvState?.delegations)) {
-    for (const d of hookConvState.delegations) {
-      if (!buckets.has(d.typeName)) {
-        const b = emptyBucket(
-          d.typeName,
-          d.typeName,
-          d.role || 'Subagente Delegado',
-          d.model === 'inherit' ? `${selectedModel} (inherit)` : d.model
-        );
-        b.status = now - d.at < 30000 ? 'ACTIVE' : 'IDLE';
-        buckets.set(d.typeName, finalizeBucket(b));
-      }
-    }
-  }
-
-  // Append configured subagents currently in STANDBY
-  for (const r of roster) {
-    if (!buckets.has(r.name)) {
-      const b = emptyBucket(
-        r.name,
-        r.name,
-        r.tools,
-        r.defaultModel === 'inherit' ? `${selectedModel} (inherit)` : r.defaultModel
-      );
-      b.status = 'STANDBY';
-      buckets.set(r.name, finalizeBucket(b));
-    }
-  }
-
-  const agents = [...buckets.values()];
+function computeTotalsFromBuckets(agents) {
   const totals = agents.reduce(
     (acc, a) => {
       acc.turns += a.turns;
@@ -399,34 +276,759 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
   totals.avgTotalTokSec = totals.measuredDurationSec > 0
     ? Number((totals.measuredContextTokens / totals.measuredDurationSec).toFixed(1))
     : 0;
-  totals.latestOutputTokSec = lastTurn?.outputTokSec || 0;
-  totals.latestTotalTokSec = lastTurn?.totalTokSec || 0;
   totals.measuredDurationSec = Number(totals.measuredDurationSec.toFixed(2));
+  return totals;
+}
 
+function parseModelSelection(text, currentModel) {
+  const m = String(text || '').match(/`Model Selection` from .*? to ([^.\n<]+)/i);
+  return m ? m[1].trim() : currentModel;
+}
+
+function parseTimestampMs(iso) {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function uriToFsPath(uriOrPath) {
+  const raw = String(uriOrPath || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('file://')) {
+    try {
+      return fileURLToPath(raw);
+    } catch {
+      return '';
+    }
+  }
+  return raw;
+}
+
+function parseCreatedSubagentFromContent(content) {
+  const txt = String(content || '');
+  if (!txt.includes('Created the following subagent:') || !txt.includes('conversationId')) {
+    return null;
+  }
+
+  const jsonStart = txt.indexOf('{');
+  const jsonEnd = txt.lastIndexOf('}');
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const obj = JSON.parse(txt.slice(jsonStart, jsonEnd + 1));
+      if (obj?.conversationId) {
+        return {
+          conversationId: String(obj.conversationId).trim(),
+          logPath: uriToFsPath(obj.logAbsoluteUri || ''),
+        };
+      }
+    } catch {
+      // fallback to regex if truncated
+    }
+  }
+
+  const convMatch = txt.match(/"conversationId"\s*:\s*"([^"]+)"/);
+  if (!convMatch) return null;
+  const uriMatch = txt.match(/"logAbsoluteUri"\s*:\s*"([^"]+)"/);
   return {
-    found: true,
-    transcriptPath,
-    mtimeMs,
-    selectedModel,
-    currentPhase,
-    isLive: Boolean(isConvLive),
-    hookState: hookConvState || null,
-    totals,
-    agents,
-    delegations,
-    recentTurns: recentTurns.slice(-25).reverse(),
+    conversationId: convMatch[1].trim(),
+    logPath: uriMatch ? uriToFsPath(uriMatch[1]) : '',
   };
 }
 
-export function buildTelemetrySnapshot(targetConvId = '') {
-  const appDataDir = findAppDataDir();
-  const hookState = readTelemetryState(appDataDir);
-  const roster = readConfiguredRoster();
+function resolveStepDurationSec(steps, index, fileMtimeMs, hookDurationByStep) {
+  const step = steps[index];
+  const stepIdx = step.step_index;
+  const hookDur = hookDurationByStep.get(stepIdx) ?? hookDurationByStep.get(stepIdx - 1);
+  if (hookDur != null) {
+    return { sec: Math.max(MIN_STEP_SEC, hookDur / 1000), source: 'hook' };
+  }
 
-  const conversations = [];
-  const seen = new Set();
+  const startMs = parseTimestampMs(step.created_at);
+  if (!startMs) return { sec: 0, source: 'unmeasured' };
 
-  // 1. Check brain directories readable in current environment
+  const next = steps[index + 1];
+  if (next) {
+    const nextMs = parseTimestampMs(next.created_at);
+    if (nextMs > startMs && next.type !== 'USER_INPUT') {
+      const delta = (nextMs - startMs) / 1000;
+      if (delta <= MAX_MEASURED_GAP_SEC) {
+        return { sec: Math.max(MIN_STEP_SEC, delta), source: 'step_delta' };
+      }
+    }
+    return { sec: 0, source: 'unmeasured' };
+  }
+
+  if (fileMtimeMs > startMs) {
+    const delta = (fileMtimeMs - startMs) / 1000;
+    if (delta <= 60) {
+      return { sec: Math.max(MIN_STEP_SEC, delta), source: 'mtime' };
+    }
+  }
+  return { sec: 0, source: 'unmeasured' };
+}
+
+function detectUsesPlanExecute(steps, initialSelectedModel) {
+  if (/orchestrator/i.test(initialSelectedModel || '')) return true;
+  let phase = 'Planner';
+  const phaseModels = { Planner: new Set(), Executor: new Set() };
+
+  for (const step of steps) {
+    if (step.type === 'SYSTEM_MESSAGE') {
+      const txt = String(step.content || '');
+      if (txt.includes('Plan mode is off')) return true;
+      if (txt.includes('Plan mode is on') || txt.includes('enter_plan_mode')) return true;
+    } else if (step.type === 'PLANNER_RESPONSE') {
+      if (step.model) phaseModels[phase].add(String(step.model).trim());
+      const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+      for (const tc of calls) {
+        if (tc?.name === 'exit_plan_mode' || tc?.name === 'enter_plan_mode') {
+          return true;
+        }
+      }
+    } else if (step.type === 'USER_INPUT') {
+      phase = 'Planner';
+    }
+  }
+
+  return phaseModels.Planner.size > 0 && phaseModels.Executor.size > 0;
+}
+
+export function analyzeTranscript(transcriptPath, hookConvState = null, roster = [], options = {}) {
+  const effectivePath = resolveCompactTranscriptPath(transcriptPath);
+  let raw;
+  let mtimeMs = 0;
+  try {
+    mtimeMs = statSync(effectivePath).mtimeMs;
+    raw = readFileSync(effectivePath, 'utf-8');
+  } catch (err) {
+    return { error: err?.message || 'Unable to read transcript', found: false };
+  }
+
+  const now = options.nowMs ?? Date.now();
+  const steps = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object') steps.push(parsed);
+    } catch {
+      // Ignore partial final line
+    }
+  }
+
+  const hookDurationByStep = new Map();
+  if (Array.isArray(hookConvState?.invocationDurationsMs)) {
+    for (const item of hookConvState.invocationDurationsMs) {
+      if (Number.isFinite(item?.initialNumSteps) && Number.isFinite(item?.durationMs)) {
+        hookDurationByStep.set(item.initialNumSteps, item.durationMs);
+      }
+    }
+  }
+
+  let selectedModel = 'Default';
+  for (const s of steps) {
+    if (s.type === 'USER_INPUT') {
+      selectedModel = parseModelSelection(s.content, selectedModel);
+    }
+  }
+
+  const usesPlanExecute = detectUsesPlanExecute(steps, selectedModel);
+  selectedModel = 'Default';
+  let currentPhase = 'Planner';
+  let latestObservedModel = '';
+
+  const selfIdMatch = String(effectivePath).match(/brain[/\\]([a-f0-9-]{8,})[/\\]/i);
+  const selfConvId = hookConvState?.conversationId || (selfIdMatch ? selfIdMatch[1] : '');
+  const buckets = new Map();
+  const delegations = [];
+  const pendingSubagentCalls = [];
+  const childLinks = [];
+  const childLinkIds = new Set();
+  const definedSubagents = [];
+  const recentTurns = [];
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (step.type === 'USER_INPUT') {
+      selectedModel = parseModelSelection(step.content, selectedModel);
+      currentPhase = 'Planner';
+      continue;
+    }
+
+    if (step.type === 'SYSTEM_MESSAGE') {
+      const txt = String(step.content || '');
+      if (txt.includes('Plan mode is off')) {
+        currentPhase = 'Executor';
+      } else if (txt.includes('Plan mode is on') || txt.includes('enter_plan_mode')) {
+        currentPhase = 'Planner';
+      }
+
+      const senderMatch = txt.match(/sender=([a-f0-9-]{8,})(?!\/task-)(?:\s|$)/i);
+      if (senderMatch && senderMatch[1] !== 'system' && senderMatch[1] !== selfConvId) {
+        const senderId = senderMatch[1];
+        if (!childLinkIds.has(senderId)) {
+          const unpaired = pendingSubagentCalls.find((c) => !c.childConversationId);
+          if (unpaired) {
+            unpaired.childConversationId = senderId;
+            childLinkIds.add(senderId);
+            childLinks.push({ ...unpaired });
+          } else {
+            childLinkIds.add(senderId);
+            childLinks.push({
+              stepIndex: step.step_index,
+              at: step.created_at || '',
+              toolName: 'invoke_subagent',
+              typeName: 'subagent',
+              role: 'Subagente',
+              model: 'inherit',
+              workspace: 'inherit',
+              childConversationId: senderId,
+              childTranscriptPath: '',
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (step.type === 'GENERIC') {
+      const created = parseCreatedSubagentFromContent(step.content);
+      if (created?.conversationId && !childLinkIds.has(created.conversationId)) {
+        const unpaired = pendingSubagentCalls.shift();
+        const link = unpaired
+          ? {
+              ...unpaired,
+              childConversationId: created.conversationId,
+              childTranscriptPath: resolveCompactTranscriptPath(created.logPath),
+            }
+          : {
+              stepIndex: step.step_index,
+              at: step.created_at || '',
+              toolName: 'invoke_subagent',
+              typeName: 'subagent',
+              role: 'Subagente Delegado',
+              model: 'inherit',
+              workspace: 'inherit',
+              childConversationId: created.conversationId,
+              childTranscriptPath: resolveCompactTranscriptPath(created.logPath),
+            };
+        childLinkIds.add(created.conversationId);
+        childLinks.push(link);
+      }
+      continue;
+    }
+
+    if (step.type !== 'PLANNER_RESPONSE') continue;
+
+    const stepModelRaw = step.model ? String(step.model).trim() : '';
+    const hookModelRaw = hookConvState?.modelName && hookConvState.modelName !== 'auto'
+      ? String(hookConvState.modelName).trim()
+      : '';
+    const effectiveModel = stepModelRaw || hookModelRaw || selectedModel;
+    if (stepModelRaw) latestObservedModel = stepModelRaw;
+
+    const agentId = usesPlanExecute ? `orchestrator-${currentPhase.toLowerCase()}` : 'main-agent';
+    const agentLabel = usesPlanExecute ? `Orquestrador (${currentPhase})` : 'Agente Principal';
+    const roleDesc = currentPhase === 'Planner' ? 'Arquitetura, Plano & Orquestração' : 'Execução & Validação';
+
+    if (!buckets.has(agentId)) {
+      buckets.set(agentId, emptyBucket(agentId, agentLabel, roleDesc, effectiveModel));
+    }
+    const bucket = buckets.get(agentId);
+    bucket.model = effectiveModel;
+
+    const inTok = Number(step.input_tokens) || 0;
+    const cacheTok = Number(step.cache_read_tokens) || 0;
+    const outTok = Number(step.output_tokens) || 0;
+    const stepTotalTok = inTok + cacheTok + outTok;
+
+    const { sec: durSec, source: durSource } = resolveStepDurationSec(steps, i, mtimeMs, hookDurationByStep);
+    const outTokSec = durSec > 0 ? outTok / durSec : 0;
+    const totalTokSec = durSec > 0 ? stepTotalTok / durSec : 0;
+
+    bucket.turns += 1;
+    bucket.inputTokens += inTok;
+    bucket.cacheReadTokens += cacheTok;
+    bucket.outputTokens += outTok;
+    bucket.lastStepAt = parseTimestampMs(step.created_at);
+
+    if (durSec > 0) {
+      bucket.measuredDurationSec += durSec;
+      bucket.measuredOutputTokens += outTok;
+      bucket.measuredContextTokens += stepTotalTok;
+      bucket.lastDurationSec = durSec;
+      bucket.lastOutputTokSec = outTokSec;
+      bucket.lastTotalTokSec = totalTokSec;
+      if (outTokSec > bucket.peakOutputTokSec) bucket.peakOutputTokSec = outTokSec;
+    }
+
+    const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+    const toolNames = calls.map((c) => c?.name).filter(Boolean);
+    bucket.lastTool = toolNames.length ? toolNames.join(', ') : 'Resposta final';
+    bucket.lastActivity = `Step #${step.step_index}: ${bucket.lastTool}`;
+
+    for (const tc of calls) {
+      const args = tc?.args || {};
+      if (tc?.name === 'invoke_subagent') {
+        const subType = unquote(args.TypeName || 'self') || 'self';
+        const subRole = unquote(args.Role || '');
+        const subModel = unquote(args.Model || 'inherit') || 'inherit';
+        const subWorkspace = unquote(args.Workspace || 'inherit') || 'inherit';
+        const deleg = {
+          stepIndex: step.step_index,
+          at: step.created_at || '',
+          toolName: 'invoke_subagent',
+          typeName: subType,
+          role: subRole,
+          model: subModel,
+          workspace: subWorkspace,
+        };
+        delegations.push(deleg);
+        pendingSubagentCalls.push({ ...deleg, childConversationId: '', childTranscriptPath: '' });
+
+        if (!buckets.has(subType)) {
+          buckets.set(subType, emptyBucket(subType, subType, subRole || 'Subagente Delegado', subModel));
+        }
+        const subB = buckets.get(subType);
+        subB.delegatedCalls += 1;
+        subB.model = subModel === 'inherit' ? `${effectiveModel} (inherit)` : subModel;
+        subB.lastActivity = `Delegado no Step #${step.step_index} (${subRole || subType})`;
+        subB.lastStepAt = Math.max(subB.lastStepAt, parseTimestampMs(step.created_at));
+      } else if (tc?.name === 'swarm' && unquote(args.action) === 'add') {
+        const subType = unquote(args.name || 'swarm-worker') || 'swarm-worker';
+        const subModel = unquote(args.model || 'inherit') || 'inherit';
+        const subWorkspace = unquote(args.workspace || 'inherit') || 'inherit';
+        const count = Number(args.n) || (Array.isArray(args.tasks) ? args.tasks.length : 1) || 1;
+        const deleg = {
+          stepIndex: step.step_index,
+          at: step.created_at || '',
+          toolName: 'swarm',
+          typeName: subType,
+          role: 'Swarm Worker',
+          model: subModel,
+          workspace: subWorkspace,
+          count,
+        };
+        delegations.push(deleg);
+        if (!buckets.has(subType)) {
+          buckets.set(subType, emptyBucket(subType, subType, 'Swarm Worker', subModel));
+        }
+        const subB = buckets.get(subType);
+        subB.delegatedCalls += count;
+        subB.model = subModel === 'inherit' ? `${effectiveModel} (inherit)` : subModel;
+        subB.lastActivity = `Swarm no Step #${step.step_index} (${count} worker${count > 1 ? 's' : ''})`;
+        subB.lastStepAt = Math.max(subB.lastStepAt, parseTimestampMs(step.created_at));
+      } else if (tc?.name === 'run_workflow') {
+        const desc = unquote(args.Description || 'Workflow') || 'Workflow';
+        delegations.push({
+          stepIndex: step.step_index,
+          at: step.created_at || '',
+          toolName: 'run_workflow',
+          typeName: 'workflow',
+          role: desc,
+          model: 'workflow',
+          workspace: 'inherit',
+        });
+        if (!buckets.has('workflow')) {
+          buckets.set('workflow', emptyBucket('workflow', 'workflow', desc, 'run_workflow'));
+        }
+        const wfB = buckets.get('workflow');
+        wfB.delegatedCalls += 1;
+        wfB.lastActivity = `Workflow no Step #${step.step_index}: ${desc}`;
+        wfB.lastStepAt = Math.max(wfB.lastStepAt, parseTimestampMs(step.created_at));
+      } else if (tc?.name === 'define_subagent') {
+        const defName = unquote(args.Name || '');
+        if (defName) {
+          definedSubagents.push({
+            name: defName,
+            description: unquote(args.Description || ''),
+          });
+        }
+      } else if (tc?.name === 'send_message') {
+        const recipient = unquote(args.Recipient || '');
+        if (/^[a-f0-9-]{8,}$/i.test(recipient) && !childLinkIds.has(recipient)) {
+          childLinkIds.add(recipient);
+          childLinks.push({
+            stepIndex: step.step_index,
+            at: step.created_at || '',
+            toolName: 'send_message',
+            typeName: 'subagent',
+            role: 'Subagente (send_message)',
+            model: 'inherit',
+            workspace: 'inherit',
+            childConversationId: recipient,
+            childTranscriptPath: '',
+          });
+        }
+      } else if (tc?.name === 'exit_plan_mode') {
+        currentPhase = 'Executor';
+      } else if (tc?.name === 'enter_plan_mode') {
+        currentPhase = 'Planner';
+      }
+    }
+
+    recentTurns.push({
+      stepIndex: step.step_index,
+      createdAt: step.created_at || '',
+      agentId,
+      agentLabel,
+      model: effectiveModel,
+      inputTokens: inTok,
+      cacheReadTokens: cacheTok,
+      outputTokens: outTok,
+      totalTokens: stepTotalTok,
+      durationSec: Number(durSec.toFixed(2)),
+      durationSource: durSource,
+      outputTokSec: Number(outTokSec.toFixed(1)),
+      totalTokSec: Number(totalTokSec.toFixed(1)),
+      tools: toolNames,
+      isSubagent: false,
+    });
+  }
+
+  const lastStep = steps[steps.length - 1];
+  const hookUpdatedAgoMs = hookConvState?.updatedAt ? now - hookConvState.updatedAt : Infinity;
+  const transcriptUpdatedAgoMs = mtimeMs ? now - mtimeMs : Infinity;
+  const isConvLive =
+    hookConvState?.status === 'ACTIVE' && hookUpdatedAgoMs < HOOK_LIVE_TTL_MS
+      ? true
+      : (lastStep?.type === 'PLANNER_RESPONSE' && Array.isArray(lastStep?.tool_calls) && lastStep.tool_calls.length > 0 && transcriptUpdatedAgoMs < ACTIVE_THRESHOLD_MS)
+        || (lastStep?.type === 'GENERIC' && transcriptUpdatedAgoMs < ACTIVE_THRESHOLD_MS);
+
+  const lastTurn = recentTurns[recentTurns.length - 1];
+  for (const [id, b] of buckets.entries()) {
+    if (isConvLive && lastTurn && lastTurn.agentId === id) {
+      b.status = 'ACTIVE';
+      b.currentTool = hookConvState?.currentTool || b.lastTool || '';
+    } else if (b.turns > 0 || b.delegatedCalls > 0) {
+      b.status = 'IDLE';
+    }
+    finalizeBucket(b);
+  }
+
+  if (Array.isArray(hookConvState?.delegations)) {
+    for (const d of hookConvState.delegations) {
+      if (!d?.typeName) continue;
+      if (!buckets.has(d.typeName)) {
+        const b = emptyBucket(
+          d.typeName,
+          d.typeName,
+          d.role || 'Subagente Delegado',
+          d.model === 'inherit' ? `${selectedModel} (inherit)` : d.model
+        );
+        b.delegatedCalls = d.count || 1;
+        b.status = now - d.at < 30000 ? 'ACTIVE' : 'IDLE';
+        b.lastActivity = `Delegado (${d.role || d.typeName})`;
+        buckets.set(d.typeName, finalizeBucket(b));
+      }
+    }
+  }
+
+  const selfTotals = computeTotalsFromBuckets([...buckets.values()]);
+  selfTotals.latestOutputTokSec = lastTurn?.outputTokSec || 0;
+  selfTotals.latestTotalTokSec = lastTurn?.totalTokSec || 0;
+
+  if (!options.skipStandby) {
+    for (const r of roster) {
+      if (!buckets.has(r.name)) {
+        const b = emptyBucket(
+          r.name,
+          r.name,
+          r.tools,
+          r.defaultModel === 'inherit' ? `${selectedModel} (inherit)` : r.defaultModel
+        );
+        b.status = 'STANDBY';
+        buckets.set(r.name, finalizeBucket(b));
+      }
+    }
+  }
+
+  const agents = [...buckets.values()];
+  const totals = computeTotalsFromBuckets(agents);
+  totals.latestOutputTokSec = lastTurn?.outputTokSec || 0;
+  totals.latestTotalTokSec = lastTurn?.totalTokSec || 0;
+
+  return {
+    found: true,
+    transcriptPath: effectivePath,
+    mtimeMs,
+    selectedModel: selectedModel !== 'Default' ? selectedModel : (latestObservedModel || 'Default'),
+    latestObservedModel,
+    currentPhase,
+    usesPlanExecute,
+    isLive: Boolean(isConvLive),
+    isSelfLive: Boolean(isConvLive),
+    hookState: hookConvState || null,
+    selfTotals,
+    totals,
+    bucketsMap: buckets,
+    agents,
+    delegations,
+    childLinks,
+    definedSubagents,
+    selfRecentTurns: [...recentTurns],
+    recentTurns: recentTurns.slice(-40).reverse(),
+  };
+}
+
+function formatChildInstanceLabel(typeName, role) {
+  return role && role !== typeName ? `${typeName} · ${role}` : typeName;
+}
+
+function resolveTranscriptPathForId(id, appDataDir, hookConvState) {
+  if (appDataDir) {
+    const tp = join(appDataDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+    if (existsSync(tp)) return tp;
+  }
+  const hookTp = hookConvState?.compactTranscriptPath || hookConvState?.transcriptPath || '';
+  if (hookTp) {
+    const resolved = resolveCompactTranscriptPath(hookTp);
+    if (existsSync(resolved)) return resolved;
+  }
+  return '';
+}
+
+function summarizeChildMetrics(childParsed, childHook, fallbackModel, link, nowMs) {
+  const hookLive = Boolean(childHook?.status === 'ACTIVE' && (nowMs - (childHook.updatedAt || 0) < HOOK_LIVE_TTL_MS));
+  const status = (hookLive || childParsed?.isSelfLive) ? 'ACTIVE' : 'IDLE';
+  const hookModel = childHook?.modelName && childHook.modelName !== 'auto' ? String(childHook.modelName).trim() : '';
+
+  if (childParsed?.found) {
+    const st = childParsed.selfTotals;
+    const realModel = childParsed.latestObservedModel || hookModel || (link.model === 'inherit' ? fallbackModel : link.model);
+    const selfBuckets = [...childParsed.bucketsMap.values()].filter((b) => b.turns > 0);
+    const lastBucket = selfBuckets.sort((a, b) => (b.lastStepAt || 0) - (a.lastStepAt || 0))[0];
+    return {
+      status,
+      currentTool: childHook?.currentTool || (status === 'ACTIVE' ? lastBucket?.lastTool || '' : ''),
+      model: realModel,
+      turns: st.turns,
+      inputTokens: st.inputTokens,
+      cacheReadTokens: st.cacheReadTokens,
+      outputTokens: st.outputTokens,
+      totalTokens: st.totalTokens,
+      measuredOutputTokens: st.measuredOutputTokens,
+      measuredContextTokens: st.measuredContextTokens,
+      measuredDurationSec: st.measuredDurationSec,
+      avgOutputTokSec: st.avgOutputTokSec,
+      avgTotalTokSec: st.avgTotalTokSec,
+      peakOutputTokSec: selfBuckets.reduce((m, b) => Math.max(m, b.peakOutputTokSec || 0), 0),
+      lastDurationSec: lastBucket?.lastDurationSec || 0,
+      lastOutputTokSec: lastBucket?.lastOutputTokSec || 0,
+      lastTotalTokSec: lastBucket?.lastTotalTokSec || 0,
+      lastStepAt: lastBucket?.lastStepAt || childParsed.mtimeMs || childHook?.updatedAt || 0,
+      lastTool: childHook?.currentTool || lastBucket?.lastTool || '',
+      lastActivity: status === 'ACTIVE' && childHook?.currentTool
+        ? `Executando: ${childHook.currentTool}`
+        : (lastBucket?.lastActivity || `${st.turns} turnos`),
+      mtimeMs: childParsed.mtimeMs || 0,
+      recentTurns: childParsed.selfRecentTurns || [],
+    };
+  }
+
+  const durations = Array.isArray(childHook?.invocationDurationsMs) ? childHook.invocationDurationsMs : [];
+  const turns = Math.max(Number(childHook?.invocationNum) || 0, durations.length);
+  const measuredDurationSec = Number((durations.reduce((s, d) => s + (Number(d?.durationMs) || 0), 0) / 1000).toFixed(2));
+  const realModel = hookModel || (link.model === 'inherit' ? fallbackModel : link.model);
+  return {
+    status,
+    currentTool: childHook?.currentTool || '',
+    model: realModel,
+    turns,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    measuredOutputTokens: 0,
+    measuredContextTokens: 0,
+    measuredDurationSec,
+    avgOutputTokSec: 0,
+    avgTotalTokSec: 0,
+    peakOutputTokSec: 0,
+    lastDurationSec: durations.length ? Number(((durations[durations.length - 1].durationMs || 0) / 1000).toFixed(2)) : 0,
+    lastOutputTokSec: 0,
+    lastTotalTokSec: 0,
+    lastStepAt: childHook?.updatedAt || 0,
+    lastTool: childHook?.currentTool || '',
+    lastActivity: status === 'ACTIVE' && childHook?.currentTool
+      ? `Executando: ${childHook.currentTool}`
+      : (turns > 0 ? `${turns} invocações via hook` : 'Sem acesso ao transcript filho'),
+    mtimeMs: childHook?.updatedAt || 0,
+    recentTurns: [],
+  };
+}
+
+function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir, nowMs) {
+  const rootParsed = parsedById.get(rootId);
+  if (!rootParsed || !rootParsed.found) return null;
+
+  const buckets = new Map();
+  for (const [id, b] of rootParsed.bucketsMap.entries()) {
+    buckets.set(id, { ...b, instances: [...(b.instances || [])] });
+  }
+
+  const allRecentTurns = [...rootParsed.selfRecentTurns];
+  const visited = new Set([rootId]);
+  const linkedChildren = [];
+  let maxMtimeMs = Math.max(rootParsed.mtimeMs || 0, hookState.conversations?.[rootId]?.updatedAt || 0);
+
+  function walkDescendants(convId) {
+    const parsed = parsedById.get(convId);
+    if (!parsed?.childLinks?.length) return;
+
+    for (const link of parsed.childLinks) {
+      const childId = link.childConversationId;
+      if (!childId || visited.has(childId)) continue;
+      visited.add(childId);
+
+      let childParsed = parsedById.get(childId);
+      const childHook = hookState.conversations?.[childId] || null;
+      if (!childParsed && link.childTranscriptPath && existsSync(link.childTranscriptPath)) {
+        childParsed = analyzeTranscript(link.childTranscriptPath, childHook, [], { nowMs, skipStandby: true });
+        if (childParsed.found) parsedById.set(childId, childParsed);
+      }
+
+      const metrics = summarizeChildMetrics(childParsed, childHook, rootParsed.selectedModel, link, nowMs);
+      maxMtimeMs = Math.max(maxMtimeMs, metrics.mtimeMs || 0);
+      linkedChildren.push({ childId, link, metrics });
+
+      const typeName = link.typeName || 'subagent';
+      if (!buckets.has(typeName)) {
+        buckets.set(typeName, emptyBucket(typeName, typeName, link.role || 'Subagente Delegado', metrics.model));
+      }
+      const bucket = buckets.get(typeName);
+      if (bucket.delegatedCalls === 0) bucket.delegatedCalls = 1;
+
+      bucket.turns += metrics.turns;
+      bucket.inputTokens += metrics.inputTokens;
+      bucket.cacheReadTokens += metrics.cacheReadTokens;
+      bucket.outputTokens += metrics.outputTokens;
+      bucket.measuredOutputTokens += metrics.measuredOutputTokens;
+      bucket.measuredContextTokens += metrics.measuredContextTokens;
+      bucket.measuredDurationSec += metrics.measuredDurationSec;
+      bucket.peakOutputTokSec = Math.max(bucket.peakOutputTokSec, metrics.peakOutputTokSec);
+
+      if (metrics.model) bucket.model = metrics.model;
+      if (metrics.status === 'ACTIVE') {
+        bucket.status = 'ACTIVE';
+        bucket.currentTool = metrics.currentTool || bucket.currentTool;
+      } else if (bucket.status !== 'ACTIVE' && (bucket.turns > 0 || bucket.delegatedCalls > 0)) {
+        bucket.status = 'IDLE';
+      }
+
+      if (metrics.lastStepAt >= bucket.lastStepAt || metrics.status === 'ACTIVE') {
+        bucket.lastStepAt = Math.max(bucket.lastStepAt, metrics.lastStepAt);
+        bucket.lastDurationSec = metrics.lastDurationSec || bucket.lastDurationSec;
+        bucket.lastOutputTokSec = metrics.lastOutputTokSec || bucket.lastOutputTokSec;
+        bucket.lastTotalTokSec = metrics.lastTotalTokSec || bucket.lastTotalTokSec;
+        bucket.lastTool = metrics.lastTool || bucket.lastTool;
+        if (metrics.lastActivity) bucket.lastActivity = metrics.lastActivity;
+      }
+
+      bucket.instances.push({
+        conversationId: childId,
+        role: link.role || typeName,
+        model: metrics.model,
+        status: metrics.status,
+        currentTool: metrics.currentTool,
+        turns: metrics.turns,
+        inputTokens: metrics.inputTokens,
+        cacheReadTokens: metrics.cacheReadTokens,
+        outputTokens: metrics.outputTokens,
+        totalTokens: metrics.totalTokens,
+        avgOutputTokSec: metrics.avgOutputTokSec,
+        avgTotalTokSec: metrics.avgTotalTokSec,
+        lastActivity: metrics.lastActivity,
+      });
+
+      for (const t of metrics.recentTurns) {
+        allRecentTurns.push({
+          ...t,
+          agentId: typeName,
+          agentLabel: formatChildInstanceLabel(typeName, link.role),
+          isSubagent: true,
+          childConversationId: childId,
+        });
+      }
+
+      walkDescendants(childId);
+    }
+  }
+
+  walkDescendants(rootId);
+
+  const mergedRoster = [...roster];
+  const rosterNames = new Set(mergedRoster.map((r) => r.name));
+  for (const ds of [...(rootParsed.definedSubagents || []), ...(hookState.conversations?.[rootId]?.definedSubagents || [])]) {
+    if (ds?.name && !rosterNames.has(ds.name)) {
+      rosterNames.add(ds.name);
+      mergedRoster.push({ name: ds.name, kind: 'defined', defaultModel: 'inherit', tools: ds.description || 'Dynamic subagent' });
+    }
+  }
+
+  for (const b of buckets.values()) {
+    finalizeBucket(b);
+  }
+
+  const engagedTotals = computeTotalsFromBuckets([...buckets.values()]);
+
+  for (const r of mergedRoster) {
+    if (!buckets.has(r.name)) {
+      const b = emptyBucket(
+        r.name,
+        r.name,
+        r.tools,
+        r.defaultModel === 'inherit' ? `${rootParsed.selectedModel} (inherit)` : r.defaultModel
+      );
+      b.status = 'STANDBY';
+      buckets.set(r.name, finalizeBucket(b));
+    }
+  }
+
+  allRecentTurns.sort((a, b) => {
+    const dt = parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt);
+    if (dt !== 0) return dt;
+    return (b.stepIndex || 0) - (a.stepIndex || 0);
+  });
+  const recentTurns = allRecentTurns.slice(0, 40);
+  const latestTurn = recentTurns[0];
+
+  const totals = {
+    ...engagedTotals,
+    latestOutputTokSec: latestTurn?.outputTokSec || rootParsed.selfTotals.latestOutputTokSec || 0,
+    latestTotalTokSec: latestTurn?.totalTokSec || rootParsed.selfTotals.latestTotalTokSec || 0,
+  };
+
+  const agents = [...buckets.values()];
+  const isLive = Boolean(rootParsed.isSelfLive || agents.some((a) => a.status === 'ACTIVE'));
+
+  return {
+    conversationId: rootId,
+    found: true,
+    transcriptPath: rootParsed.transcriptPath,
+    mtimeMs: maxMtimeMs,
+    selectedModel: rootParsed.selectedModel,
+    currentPhase: rootParsed.currentPhase,
+    isLive,
+    subagentCount: linkedChildren.length,
+    hookState: rootParsed.hookState,
+    totals,
+    agents,
+    delegations: rootParsed.delegations,
+    recentTurns,
+  };
+}
+
+export function buildTelemetrySnapshot(targetConvId = '', options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const hasExplicitAppData = options.appDataDir !== undefined;
+  const appDataDir = hasExplicitAppData ? options.appDataDir : findAppDataDir();
+  const configDir = options.configDir || join(homedir(), '.gemini', 'config');
+  const hookState = readTelemetryState(appDataDir, !hasExplicitAppData);
+  const roster = readConfiguredRoster(configDir);
+
+  const parsedById = new Map();
+
   if (appDataDir) {
     const brainDir = join(appDataDir, 'brain');
     try {
@@ -434,11 +1036,8 @@ export function buildTelemetrySnapshot(targetConvId = '') {
         const tp = join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
         try {
           if (existsSync(tp)) {
-            const analysis = analyzeTranscript(tp, hookState.conversations?.[id], roster);
-            if (analysis.found) {
-              seen.add(id);
-              conversations.push({ conversationId: id, ...analysis });
-            }
+            const analysis = analyzeTranscript(tp, hookState.conversations?.[id], roster, { nowMs, skipStandby: true });
+            if (analysis.found) parsedById.set(id, analysis);
           }
         } catch {
           // Ignore conversations blocked by OS/sandbox permissions
@@ -449,29 +1048,45 @@ export function buildTelemetrySnapshot(targetConvId = '') {
     }
   }
 
-  // 2. Include any conversation tracked by telemetry hooks not yet listed
   for (const [id, hState] of Object.entries(hookState.conversations || {})) {
-    if (seen.has(id) || !hState?.transcriptPath) continue;
+    if (parsedById.has(id)) continue;
+    const tp = resolveTranscriptPathForId(id, appDataDir, hState);
+    if (!tp) continue;
     try {
-      if (existsSync(hState.transcriptPath)) {
-        const analysis = analyzeTranscript(hState.transcriptPath, hState, roster);
-        if (analysis.found) {
-          seen.add(id);
-          conversations.push({ conversationId: id, ...analysis });
-        }
-      }
+      const analysis = analyzeTranscript(tp, hState, roster, { nowMs, skipStandby: true });
+      if (analysis.found) parsedById.set(id, analysis);
     } catch {
-      // ignore
+      // ignore inaccessible transcript
     }
   }
 
-  conversations.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  const childToParent = new Map();
+  for (const [parentId, parsed] of parsedById.entries()) {
+    for (const link of parsed.childLinks || []) {
+      const cid = link.childConversationId;
+      if (cid && cid !== parentId && !childToParent.has(cid)) {
+        childToParent.set(cid, parentId);
+      }
+    }
+  }
 
-  const primary = (targetConvId && conversations.find((c) => c.conversationId === targetConvId))
-    || conversations[0]
-    || null;
+  const rootIds = [...parsedById.keys()].filter((id) => !childToParent.has(id));
+  const rootConversations = [];
+  for (const rootId of rootIds) {
+    const built = buildRootConversation(rootId, parsedById, hookState, roster, appDataDir, nowMs);
+    if (built) rootConversations.push(built);
+  }
+  rootConversations.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
 
-  const globalTotals = conversations.reduce(
+  let primary = (targetConvId && rootConversations.find((c) => c.conversationId === targetConvId)) || null;
+  if (!primary && targetConvId && parsedById.has(targetConvId)) {
+    primary = buildRootConversation(targetConvId, parsedById, hookState, roster, appDataDir, nowMs);
+  }
+  if (!primary) {
+    primary = rootConversations[0] || null;
+  }
+
+  const globalTotals = rootConversations.reduce(
     (acc, c) => {
       acc.conversations += 1;
       acc.turns += c.totals.turns;
@@ -485,14 +1100,15 @@ export function buildTelemetrySnapshot(targetConvId = '') {
   );
 
   return {
-    generatedAt: new Date().toISOString(),
+    generatedAt: new Date(nowMs).toISOString(),
     hooksActive: Object.keys(hookState.conversations || {}).length > 0,
     primary,
-    conversations: conversations.map((c) => ({
+    conversations: rootConversations.map((c) => ({
       conversationId: c.conversationId,
       selectedModel: c.selectedModel,
       currentPhase: c.currentPhase,
       isLive: c.isLive,
+      subagentCount: c.subagentCount,
       mtimeMs: c.mtimeMs,
       totals: c.totals,
     })),

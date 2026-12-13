@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
-const STATE_PATH = join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state.json');
+const STATE_DIR = process.env.HARNESS_TELEMETRY_DIR
+  || join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state');
 
 function unquote(v) {
   if (typeof v !== 'string') return v == null ? '' : String(v);
@@ -17,25 +18,41 @@ function unquote(v) {
   return s;
 }
 
-function readState() {
-  try {
-    if (!existsSync(STATE_PATH)) return { version: 1, updatedAt: 0, conversations: {} };
-    const parsed = JSON.parse(readFileSync(STATE_PATH, 'utf-8'));
-    if (parsed && typeof parsed === 'object' && parsed.conversations) return parsed;
-  } catch {
-    // Ignore transient parse/read errors
-  }
-  return { version: 1, updatedAt: 0, conversations: {} };
+function safeConversationFilename(convId) {
+  return String(convId).replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-function writeState(state) {
-  const dir = dirname(STATE_PATH);
-  mkdirSync(dir, { recursive: true });
-  const tmp = `${STATE_PATH}.${process.pid}.tmp`;
+function resolveCompactPath(transcriptPath) {
+  if (!transcriptPath) return '';
+  if (basename(transcriptPath) === 'transcript.jsonl') {
+    return existsSync(transcriptPath) ? transcriptPath : '';
+  }
+  if (basename(transcriptPath) === 'transcript_full.jsonl') {
+    const compact = join(dirname(transcriptPath), 'transcript.jsonl');
+    if (existsSync(compact)) return compact;
+  }
+  return '';
+}
+
+function readConversationState(filePath, convId) {
+  try {
+    if (existsSync(filePath)) {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && parsed.conversationId) return parsed;
+    }
+  } catch {
+    // Ignore transient read/parse errors
+  }
+  return null;
+}
+
+function writeConversationState(filePath, state) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   const data = JSON.stringify(state, null, 2);
   try {
     writeFileSync(tmp, data, 'utf-8');
-    renameSync(tmp, STATE_PATH);
+    renameSync(tmp, filePath);
   } catch {
     try {
       if (existsSync(tmp)) unlinkSync(tmp);
@@ -43,11 +60,31 @@ function writeState(state) {
       // ignore cleanup error
     }
     try {
-      writeFileSync(STATE_PATH, data, 'utf-8');
+      writeFileSync(filePath, data, 'utf-8');
     } catch {
       // ignore write error so hook never blocks agent loop
     }
   }
+}
+
+function appendDelegation(list, entry) {
+  const arr = Array.isArray(list) ? [...list] : [];
+  if (entry.stepIdx != null) {
+    const dupIdx = arr.findIndex(
+      (d) =>
+        d &&
+        d.stepIdx === entry.stepIdx &&
+        d.toolName === entry.toolName &&
+        d.typeName === entry.typeName &&
+        d.role === entry.role
+    );
+    if (dupIdx >= 0) {
+      arr[dupIdx] = { ...arr[dupIdx], ...entry };
+      return arr.slice(-100);
+    }
+  }
+  arr.push(entry);
+  return arr.slice(-100);
 }
 
 function updateTelemetry(payload) {
@@ -57,11 +94,12 @@ function updateTelemetry(payload) {
 
   const now = Date.now();
   const event = String(payload.hookEventName || '');
-  const state = readState();
-  const prev = state.conversations[convId] || {
+  const filePath = join(STATE_DIR, `${safeConversationFilename(convId)}.json`);
+  const prev = readConversationState(filePath, convId) || {
     conversationId: convId,
     modelName: 'auto',
     transcriptPath: '',
+    compactTranscriptPath: '',
     status: 'IDLE',
     lastEvent: '',
     currentTool: '',
@@ -70,12 +108,20 @@ function updateTelemetry(payload) {
     lastInvocationDurationMs: 0,
     invocationDurationsMs: [],
     delegations: [],
+    messages: [],
+    definedSubagents: [],
     updatedAt: now,
   };
 
   if (payload.modelName) prev.modelName = String(payload.modelName);
-  if (payload.transcriptPath) prev.transcriptPath = String(payload.transcriptPath);
-  if (Number.isFinite(payload.invocationNum)) prev.invocationNum = payload.invocationNum;
+  if (payload.transcriptPath) {
+    prev.transcriptPath = String(payload.transcriptPath);
+    const compact = resolveCompactPath(prev.transcriptPath);
+    if (compact) prev.compactTranscriptPath = compact;
+  }
+  if (Number.isFinite(payload.invocationNum)) {
+    prev.invocationNum = Math.max(Number(prev.invocationNum) || 0, payload.invocationNum);
+  }
   prev.lastEvent = event;
   prev.updatedAt = now;
 
@@ -103,20 +149,58 @@ function updateTelemetry(payload) {
   } else if (event === 'PreToolUse') {
     prev.status = 'ACTIVE';
     const toolName = String(payload.toolCall?.name || '');
+    const args = payload.toolCall?.args || {};
+    const stepIdx = Number.isFinite(payload.stepIdx) ? payload.stepIdx : null;
     prev.currentTool = toolName;
+
     if (toolName === 'invoke_subagent') {
-      const args = payload.toolCall?.args || {};
-      prev.delegations = [
-        ...(Array.isArray(prev.delegations) ? prev.delegations : []),
-        {
-          at: now,
-          stepIdx: Number.isFinite(payload.stepIdx) ? payload.stepIdx : null,
-          typeName: unquote(args.TypeName || 'self'),
-          role: unquote(args.Role || ''),
-          model: unquote(args.Model || 'inherit') || 'inherit',
-          workspace: unquote(args.Workspace || 'inherit') || 'inherit',
-        },
-      ].slice(-100);
+      prev.delegations = appendDelegation(prev.delegations, {
+        at: now,
+        stepIdx,
+        toolName: 'invoke_subagent',
+        typeName: unquote(args.TypeName || 'self') || 'self',
+        role: unquote(args.Role || ''),
+        model: unquote(args.Model || 'inherit') || 'inherit',
+        workspace: unquote(args.Workspace || 'inherit') || 'inherit',
+      });
+    } else if (toolName === 'swarm' && unquote(args.action) === 'add') {
+      const taskCount = Array.isArray(args.tasks) ? args.tasks.length : 1;
+      prev.delegations = appendDelegation(prev.delegations, {
+        at: now,
+        stepIdx,
+        toolName: 'swarm',
+        typeName: unquote(args.name || 'swarm-worker') || 'swarm-worker',
+        role: 'Swarm Worker',
+        model: unquote(args.model || 'inherit') || 'inherit',
+        workspace: unquote(args.workspace || 'inherit') || 'inherit',
+        count: Number(args.n) || taskCount || 1,
+      });
+    } else if (toolName === 'run_workflow') {
+      prev.delegations = appendDelegation(prev.delegations, {
+        at: now,
+        stepIdx,
+        toolName: 'run_workflow',
+        typeName: 'workflow',
+        role: unquote(args.Description || 'Workflow') || 'Workflow',
+        model: 'workflow',
+        workspace: 'inherit',
+      });
+    } else if (toolName === 'send_message') {
+      const recipient = unquote(args.Recipient || '');
+      if (recipient) {
+        prev.messages = [
+          ...(Array.isArray(prev.messages) ? prev.messages : []),
+          { at: now, stepIdx, recipient },
+        ].slice(-100);
+      }
+    } else if (toolName === 'define_subagent') {
+      const name = unquote(args.Name || '');
+      if (name) {
+        prev.definedSubagents = [
+          ...(Array.isArray(prev.definedSubagents) ? prev.definedSubagents : []),
+          { at: now, stepIdx, name, description: unquote(args.Description || '') },
+        ].slice(-50);
+      }
     }
   } else if (event === 'PostToolUse') {
     prev.status = 'ACTIVE';
@@ -127,9 +211,7 @@ function updateTelemetry(payload) {
     prev.terminationReason = String(payload.terminationReason || '');
   }
 
-  state.updatedAt = now;
-  state.conversations[convId] = prev;
-  writeState(state);
+  writeConversationState(filePath, prev);
 }
 
 let eventName = '';
