@@ -11,10 +11,16 @@ const REPO_ROOT = resolve(__dirname, '..', '..');
 const TELEMETRY_HOOK = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'hooks', 'telemetry.mjs');
 const CORE_PATH = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'sidecars', 'agent_monitor', 'telemetry_core.mjs');
 const ANALYZER_PATH = join(REPO_ROOT, 'scripts', 'analyze-traces.mjs');
+const REPORT_ENGINE_PATH = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'sidecars', 'agent_monitor', 'report_engine.mjs');
 const VALIDATE_SCRIPT = join(REPO_ROOT, 'scripts', 'validate.mjs');
 
 const { buildTelemetrySnapshot } = await import(pathToFileURL(CORE_PATH).href);
 const { analyzeTraces } = await import(pathToFileURL(ANALYZER_PATH).href);
+const {
+  exportHarnessReport,
+  generateHarnessReport,
+  renderHarnessReportMarkdown,
+} = await import(pathToFileURL(REPORT_ENGINE_PATH).href);
 
 function runHook(payload, envOverrides = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -102,7 +108,7 @@ test('telemetry hook partitions state per conversation under parallel writes, ca
       toolCall: { name: 'send_message', args: { Recipient: `"${childIds[0]}"` } },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
 
-    // Edit tracking: increment on edit_file/write_file, reset on successful run_command
+    // Edit and error tracking: increment on edit_file/write_file, record tool error, reset on successful run_command
     await runHook({
       conversationId: parentId,
       hookEventName: 'PreToolUse',
@@ -115,14 +121,30 @@ test('telemetry hook partitions state per conversation under parallel writes, ca
       stepIdx: 15,
       toolCall: { name: 'write_file', args: {} },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
+    await runHook({
+      conversationId: parentId,
+      hookEventName: 'PreToolUse',
+      stepIdx: 16,
+      toolCall: { name: 'run_command', args: {} },
+    }, { HARNESS_TELEMETRY_DIR: stateDir });
+    await runHook({
+      conversationId: parentId,
+      hookEventName: 'PostToolUse',
+      stepIdx: 16,
+      error: 'Command failed with exit code 1',
+      toolCall: { name: 'run_command', args: {} },
+    }, { HARNESS_TELEMETRY_DIR: stateDir });
 
     let parentState = JSON.parse(readFileSync(join(stateDir, `${parentId}.json`), 'utf-8'));
     assert.equal(parentState.editsSinceVerify, 2);
+    assert.equal(parentState.editsCount, 2);
+    assert.equal(parentState.toolErrorsCount, 1);
+    assert.equal(parentState.recentToolErrors.length, 1);
 
     const verifyRes = await runHook({
       conversationId: parentId,
       hookEventName: 'PostToolUse',
-      stepIdx: 16,
+      stepIdx: 17,
       toolCall: { name: 'run_command', args: {} },
     }, { HARNESS_TELEMETRY_DIR: stateDir });
     assert.equal(verifyRes.stdout, '{}');
@@ -135,6 +157,8 @@ test('telemetry hook partitions state per conversation under parallel writes, ca
     parentState = JSON.parse(readFileSync(join(stateDir, `${parentId}.json`), 'utf-8'));
     assert.equal(parentState.invocationNum, 5);
     assert.equal(parentState.editsSinceVerify, 0);
+    assert.equal(parentState.verifyCount, 1);
+    assert.ok(parentState.toolCallsCount >= 7);
     assert.equal(parentState.delegations.length, 3);
     assert.equal(parentState.delegations[0].typeName, 'context-mapper');
     assert.equal(parentState.delegations[1].toolName, 'swarm');
@@ -396,6 +420,221 @@ test('telemetry_core emits CONTEXT_BUDGET_HIGH and CACHE_EFFICIENCY_LOW alerts w
     const codes = new Set(snapshot.primary.alerts.map((a) => a.code));
     assert.equal(codes.has('CONTEXT_BUDGET_HIGH'), true);
     assert.equal(codes.has('CACHE_EFFICIENCY_LOW'), true);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('telemetry_core prevents parent-child cycle from send_message and SYSTEM_MESSAGE', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-cycle-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const parentId = '11111111-aaaa-bbbb-cccc-000000000001';
+  const childId = '22222222-aaaa-bbbb-cccc-000000000002';
+  const tp = (id) => join(appDataDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(configDir, { recursive: true });
+    writeJsonl(tp(parentId), [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T05:00:00.000Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        cache_read_tokens: 2000,
+        output_tokens: 200,
+        tool_calls: [{ name: 'invoke_subagent', args: { TypeName: '"context-mapper"', Role: '"Mapper"' } }],
+      },
+      {
+        step_index: 2,
+        type: 'GENERIC',
+        created_at: '2026-12-13T05:00:01.000Z',
+        content: `Created the following subagent:\n${JSON.stringify({ conversationId: childId, logAbsoluteUri: pathToFileURL(tp(childId)).href })}`,
+      },
+      {
+        step_index: 3,
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-13T05:00:04.000Z',
+        content: `[Message] sender=${childId} content=done`,
+      },
+    ]);
+
+    writeJsonl(tp(childId), [
+      {
+        step_index: 1,
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-13T05:00:02.000Z',
+        content: `[Message] sender=${parentId} content=map codebase`,
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T05:00:03.000Z',
+        model: 'gemini-4-flash',
+        input_tokens: 500,
+        cache_read_tokens: 500,
+        output_tokens: 100,
+        tool_calls: [{ name: 'send_message', args: { Recipient: `"${parentId}"`, Message: '"done"' } }],
+      },
+    ]);
+
+    const snapshot = buildTelemetrySnapshot(parentId, {
+      appDataDir,
+      configDir,
+      nowMs: Date.parse('2026-12-13T05:01:00.000Z'),
+    });
+
+    assert.equal(snapshot.conversations.length, 1);
+    assert.equal(snapshot.conversations[0].conversationId, parentId);
+    assert.equal(snapshot.globalTotals.conversations, 1);
+    assert.equal(snapshot.primary.conversationId, parentId);
+    assert.equal(snapshot.primary.subagentCount, 1);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('telemetry_core resets context pressure after CHECKPOINT compaction', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-compact-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const convId = '33333333-aaaa-bbbb-cccc-000000000003';
+  const tp = join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(configDir, { recursive: true });
+    writeJsonl(tp, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T06:00:00.000Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 180000,
+        cache_read_tokens: 20000,
+        output_tokens: 5000,
+        tool_calls: [],
+      },
+      {
+        step_index: 2,
+        type: 'CHECKPOINT',
+        created_at: '2026-12-13T06:00:05.000Z',
+        content: 'Compacted context',
+      },
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T06:00:08.000Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 4000,
+        cache_read_tokens: 16000,
+        output_tokens: 500,
+        tool_calls: [],
+      },
+    ]);
+
+    const snapshot = buildTelemetrySnapshot(convId, {
+      appDataDir,
+      configDir,
+      nowMs: Date.parse('2026-12-13T06:01:00.000Z'),
+    });
+
+    assert.equal(snapshot.primary.contextHealth.compactCount, 1);
+    assert.equal(snapshot.primary.contextHealth.turnsSinceCompact, 1);
+    assert.equal(snapshot.primary.contextHealth.currentContextWindow, 20000);
+    assert.equal(snapshot.primary.contextHealth.netTokensSinceCompact, 4500);
+    const codes = new Set(snapshot.primary.alerts.map((a) => a.code));
+    assert.equal(codes.has('CONTEXT_BUDGET_HIGH'), false);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('report_engine extracts skills, anti-patterns, renders sanitized Markdown, and exports files', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-report-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const convId = '44444444-aaaa-bbbb-cccc-000000000004';
+  const tp = join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    for (const sk of ['systematic-debugging', 'test-driven-development']) {
+      const skDir = join(configDir, 'skills', sk);
+      mkdirSync(skDir, { recursive: true });
+      writeFileSync(join(skDir, 'SKILL.md'), `---\nname: ${sk}\ndescription: test\n---\n`, 'utf-8');
+    }
+
+    const steps = [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T07:00:00.000Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 2000,
+        cache_read_tokens: 10000,
+        output_tokens: 400,
+        tool_calls: [
+          { name: 'read_file', args: { Path: join('skills', 'systematic-debugging', 'SKILL.md') } },
+        ],
+      },
+    ];
+
+    for (let i = 2; i <= 14; i++) {
+      steps.push({
+        step_index: i,
+        type: 'PLANNER_RESPONSE',
+        created_at: `2026-12-13T07:00:${String(i).padStart(2, '0')}.000Z`,
+        model: 'gemini-4-neon-high',
+        input_tokens: 500,
+        cache_read_tokens: 12000,
+        output_tokens: 200,
+        tool_calls: [{ name: 'read_file', args: { Path: join('src', `mod${i}.ts`) } }],
+      });
+    }
+
+    for (let j = 0; j < 4; j++) {
+      const idx = 15 + j * 2;
+      steps.push({
+        step_index: idx,
+        type: 'PLANNER_RESPONSE',
+        created_at: `2026-12-13T07:00:${idx}.000Z`,
+        model: 'gemini-4-hydrogen-high',
+        input_tokens: 500,
+        cache_read_tokens: 12000,
+        output_tokens: 200,
+        tool_calls: [{ name: 'edit_file', args: { Path: join('src', 'widget.ts') } }],
+      });
+      steps.push({
+        step_index: idx + 1,
+        type: 'GENERIC',
+        created_at: `2026-12-13T07:00:${idx + 1}.000Z`,
+        content: 'Command exited with code 1',
+      });
+    }
+
+    writeJsonl(tp, steps);
+
+    const nowMs = Date.parse('2026-12-13T07:05:00.000Z');
+    const report = generateHarnessReport({ scope: 'recent', limit: 5, appDataDir, configDir, nowMs });
+
+    assert.equal(report.analyzedSessions, 1);
+    assert.deepEqual(report.skills.used, [{ name: 'systematic-debugging', count: 1 }]);
+    assert.deepEqual(report.skills.unused, ['test-driven-development']);
+
+    const codes = new Set(report.antiPatterns.map((a) => a.code));
+    assert.equal(codes.has('CONTEXT_POLLUTION'), true);
+    assert.equal(codes.has('RETRY_HOTSPOTS'), true);
+    assert.equal(codes.has('UNVERIFIED_EDITS'), true);
+    assert.equal(codes.has('HIGH_TOOL_ERROR_RATE'), true);
+
+    const md = renderHarnessReportMarkdown(report);
+    assert.match(md, /Relatório de Evolução do Big-Harness/);
+    assert.match(md, /systematic-debugging/);
+    assert.doesNotMatch(md, /Users|home/i);
+
+    const saved = exportHarnessReport(report, { appDataDir, nowMs, markdown: md });
+    assert.equal(existsSync(saved.markdownPath), true);
+    assert.equal(existsSync(saved.jsonPath), true);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
