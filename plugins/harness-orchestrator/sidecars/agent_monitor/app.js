@@ -2,9 +2,13 @@
   const POLL_MS = 1500;
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
+  const TAB_ORDER = ['agents', 'turns', 'reports'];
   let selectedConvId = '';
   let activeTab = 'agents';
   let lastSignature = '';
+  let lastReportPayload = null;
+  let reportLoadedForKey = '';
+  let reportFeedbackTimer = null;
 
   function currentConv() {
     return selectedConvId || window.sidecar?.conversationId || params.get('conversationId') || '';
@@ -29,36 +33,49 @@
       .replace(/"/g, '&quot;');
   }
 
+  const fmtCompactDate = (ms) => {
+    if (!ms || Number(ms) <= 0) return '';
+    try {
+      const d = new Date(ms);
+      return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
+        + ' '
+        + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  };
+
   function setTab(nextTab) {
-    activeTab = nextTab === 'turns' ? 'turns' : 'agents';
-    const isAgents = activeTab === 'agents';
+    activeTab = TAB_ORDER.includes(nextTab) ? nextTab : 'agents';
 
-    const btnAgents = $('tabbtn-agents');
-    const btnTurns = $('tabbtn-turns');
-    const panelAgents = $('tab-agents');
-    const panelTurns = $('tab-turns');
+    for (const tab of TAB_ORDER) {
+      const isSelected = activeTab === tab;
+      const btn = $(`tabbtn-${tab}`);
+      const panel = $(`tab-${tab}`);
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-selected', String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
+      panel.hidden = !isSelected;
+      panel.classList.toggle('active', isSelected);
+    }
 
-    btnAgents.classList.toggle('active', isAgents);
-    btnAgents.setAttribute('aria-selected', String(isAgents));
-    btnAgents.tabIndex = isAgents ? 0 : -1;
-
-    btnTurns.classList.toggle('active', !isAgents);
-    btnTurns.setAttribute('aria-selected', String(!isAgents));
-    btnTurns.tabIndex = !isAgents ? 0 : -1;
-
-    panelAgents.hidden = !isAgents;
-    panelAgents.classList.toggle('active', isAgents);
-    panelTurns.hidden = isAgents;
-    panelTurns.classList.toggle('active', !isAgents);
+    if (activeTab === 'reports') {
+      const key = `${$('report-scope').value}|${currentConv()}`;
+      if (!lastReportPayload || reportLoadedForKey !== key) {
+        loadReport();
+      }
+    }
   }
 
-  $('tabbtn-agents').addEventListener('click', () => setTab('agents'));
-  $('tabbtn-turns').addEventListener('click', () => setTab('turns'));
-  for (const btn of [$('tabbtn-agents'), $('tabbtn-turns')]) {
+  for (const tab of TAB_ORDER) {
+    const btn = $(`tabbtn-${tab}`);
+    btn.addEventListener('click', () => setTab(tab));
     btn.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
-        const next = activeTab === 'agents' ? 'turns' : 'agents';
+        const idx = TAB_ORDER.indexOf(activeTab);
+        const delta = e.key === 'ArrowRight' ? 1 : -1;
+        const next = TAB_ORDER[(idx + delta + TAB_ORDER.length) % TAB_ORDER.length];
         setTab(next);
         $(`tabbtn-${next}`).focus();
       }
@@ -67,20 +84,46 @@
 
   function renderConversations(list, activeId) {
     const sel = $('conv-select');
+    const badge = $('conv-single-badge');
     const target = selectedConvId || activeId || '';
-    const nextOptions = (list || []).map((c) => {
+    const seen = new Set();
+    const nextOptions = [];
+
+    for (const c of list || []) {
+      if (!c?.conversationId || seen.has(c.conversationId)) continue;
+      seen.add(c.conversationId);
       const subSuffix = c.subagentCount > 0 ? ` · ${c.subagentCount} sub` : '';
-      return {
+      const dateStr = fmtCompactDate(c.mtimeMs);
+      const dateSuffix = dateStr ? ` · ${dateStr}` : '';
+      nextOptions.push({
         value: c.conversationId,
-        label: `${c.conversationId.slice(0, 8)} · ${c.selectedModel}${subSuffix} (${fmt(c.totals.totalTokens)})`,
-      };
-    });
+        subagentCount: c.subagentCount || 0,
+        label: `${c.conversationId.slice(0, 8)} · ${c.selectedModel || 'Auto'}${subSuffix} (${fmt(c.totals?.totalTokens)} tok)${dateSuffix}`,
+      });
+    }
 
     const sig = JSON.stringify(nextOptions) + '|' + target;
     if (sel.dataset.sig === sig) return;
     sel.dataset.sig = sig;
 
     sel.innerHTML = '';
+    if (nextOptions.length <= 1) {
+      sel.classList.add('hidden');
+      if (nextOptions.length === 1) {
+        const only = nextOptions[0];
+        const subText = only.subagentCount > 0 ? ` · ${only.subagentCount} sub` : '';
+        badge.textContent = `1 sessão${subText}`;
+        badge.title = only.label;
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+        badge.textContent = '';
+      }
+      return;
+    }
+
+    badge.classList.add('hidden');
+    sel.classList.remove('hidden');
     for (const item of nextOptions) {
       const opt = document.createElement('option');
       opt.value = item.value;
@@ -247,14 +290,19 @@
 
     const t = p.totals;
     const netTokens = t.inputTokens + t.outputTokens;
-    $('subtitle').textContent = `Sessão ${p.conversationId.slice(0, 8)} · ${p.selectedModel} · Fase ${p.currentPhase}`;
+    const winTokens = Number(p.contextHealth?.currentContextWindow || 0);
+    const compactCount = Number(p.contextHealth?.compactCount || 0);
+    const compactSuffix = compactCount > 0 ? ` · ${compactCount}x compact` : '';
+    $('subtitle').textContent = `Sessão ${p.conversationId.slice(0, 8)} · ${p.selectedModel} · Fase ${p.currentPhase}${compactSuffix}`;
 
     const pill = $('live-pill');
     pill.className = `live-pill ${p.isLive ? 'active' : 'idle'}`;
     $('live-text').textContent = p.isLive ? 'Ativo' : 'Monitorando';
 
     $('kpi-total').textContent = fmt(t.totalTokens);
-    $('kpi-net').textContent = `Líquido: ${fmt(netTokens)}`;
+    $('kpi-net').textContent = winTokens > 0
+      ? `Janela: ${fmt(winTokens)} · Líquido: ${fmt(netTokens)}`
+      : `Líquido: ${fmt(netTokens)}`;
 
     const denom = t.totalTokens > 0 ? t.totalTokens : 1;
     const cacheW = t.totalTokens > 0 ? (t.cacheReadTokens / denom) * 100 : 0;
@@ -287,6 +335,9 @@
 
     $('tab-count-agents').textContent = String(p.agents.length);
     $('tab-count-turns').textContent = String(p.recentTurns.length);
+    if (!lastReportPayload) {
+      $('tab-count-reports').textContent = String(alerts.length);
+    }
 
     $('agents-empty').classList.toggle('hidden', p.agents.length > 0);
     $('agents-active-section').classList.toggle('hidden', engagedAgents.length === 0);
@@ -299,11 +350,220 @@
     $('turns-list').innerHTML = p.recentTurns.map(renderTurnCard).join('');
   }
 
+  function getReportParams() {
+    const raw = $('report-scope').value || 'recent:10';
+    if (raw === 'current') {
+      return { scope: 'current', limit: '1', conversationId: currentConv() };
+    }
+    const [, lim] = raw.split(':');
+    return { scope: 'recent', limit: lim || '10', conversationId: currentConv() };
+  }
+
+  function buildReportQuery() {
+    const p = getReportParams();
+    const qs = new URLSearchParams();
+    qs.set('scope', p.scope);
+    qs.set('limit', p.limit);
+    if (p.conversationId) qs.set('conversationId', p.conversationId);
+    return `?${qs.toString()}`;
+  }
+
+  function showReportFeedback(message, isError = false) {
+    const el = $('report-feedback');
+    el.textContent = message;
+    el.className = `report-feedback ${isError ? 'is-error' : 'is-ok'}`;
+    el.classList.remove('hidden');
+    if (reportFeedbackTimer) clearTimeout(reportFeedbackTimer);
+    reportFeedbackTimer = setTimeout(() => {
+      el.classList.add('hidden');
+    }, 6000);
+  }
+
+  function renderReport(payload) {
+    const r = payload?.report;
+    if (!r) {
+      $('report-scorecard').innerHTML = '<p class="empty-msg">Nenhum dado suficiente para gerar relatório.</p>';
+      $('report-coverage').innerHTML = '';
+      $('report-findings').innerHTML = '';
+      $('report-md-preview').textContent = '';
+      return;
+    }
+
+    const sc = r.scorecard || {};
+    const apList = Array.isArray(r.antiPatterns) ? r.antiPatterns : [];
+    const recs = Array.isArray(r.recommendations) ? r.recommendations : [];
+    $('tab-count-reports').textContent = String(apList.length);
+
+    $('report-scorecard').innerHTML = `
+      <div class="score-grid">
+        <div class="score-tile">
+          <span class="metric-k">Sessões Analisadas</span>
+          <strong class="score-v">${r.analyzedSessions} / ${r.totalRootConversations}</strong>
+        </div>
+        <div class="score-tile">
+          <span class="metric-k">Eficiência de Cache</span>
+          <strong class="score-v">${fmtPct(sc.avgCacheHitRatePct)}</strong>
+        </div>
+        <div class="score-tile">
+          <span class="metric-k">Verificação de Edições</span>
+          <strong class="score-v">${fmtPct(sc.verificationRatePct)}</strong>
+        </div>
+        <div class="score-tile">
+          <span class="metric-k">Taxa de Erro (Tools)</span>
+          <strong class="score-v">${fmtPct(sc.toolErrorRatePct)}</strong>
+        </div>
+        <div class="score-tile">
+          <span class="metric-k">Pico de Janela</span>
+          <strong class="score-v">${fmt(sc.peakContextWindow)}</strong>
+        </div>
+        <div class="score-tile">
+          <span class="metric-k">Plan / Exec / Sub</span>
+          <strong class="score-v">${sc.plannerSharePct}% / ${sc.executorSharePct}% / ${sc.subagentSharePct}%</strong>
+        </div>
+      </div>
+    `;
+
+    const usedSkills = r.skills?.used || [];
+    const unusedSkills = r.skills?.unused || [];
+    const topAgents = r.topAgents || [];
+    const unusedAgents = r.unusedAgents || [];
+
+    $('report-coverage').innerHTML = `
+      <h2 class="section-title">Cobertura de Skills &amp; Subagentes (${usedSkills.length}/${r.skills?.installedCount || 0} skills)</h2>
+      <div class="coverage-card">
+        <div class="coverage-group">
+          <span class="coverage-label">Skills acionadas</span>
+          <div class="chip-list">
+            ${usedSkills.length
+              ? usedSkills.map((s) => `<span class="chip chip-used">${escapeHtml(s.name)} (${s.count}x)</span>`).join('')
+              : '<span class="meta-text">Nenhuma skill lida nas sessões deste escopo.</span>'}
+          </div>
+        </div>
+        <div class="coverage-group">
+          <span class="coverage-label">Skills não acionadas (${unusedSkills.length})</span>
+          <div class="chip-list">
+            ${unusedSkills.length
+              ? unusedSkills.map((name) => `<span class="chip chip-unused">${escapeHtml(name)}</span>`).join('')
+              : '<span class="meta-text">Todas as skills instaladas foram utilizadas.</span>'}
+          </div>
+        </div>
+        <div class="coverage-group">
+          <span class="coverage-label">Agentes com participação</span>
+          <div class="chip-list">
+            ${topAgents.length
+              ? topAgents.map((a) => `<span class="chip">${escapeHtml(a.id)} · ${a.sharePct}% (${a.turns}t)</span>`).join('')
+              : '<span class="meta-text">Nenhum agente ativo registrado.</span>'}
+          </div>
+        </div>
+        ${unusedAgents.length ? `
+          <div class="coverage-group">
+            <span class="coverage-label">Subagentes do plugin ociosos</span>
+            <div class="chip-list">
+              ${unusedAgents.map((n) => `<span class="chip chip-unused">${escapeHtml(n)}</span>`).join('')}
+            </div>
+          </div>` : ''}
+      </div>
+    `;
+
+    const findingsHtml = apList.length
+      ? apList.map((ap) => `
+          <article class="finding-card sev-${escapeHtml(ap.severity)}">
+            <div class="finding-head">
+              <span class="finding-title">${escapeHtml(ap.title)}</span>
+              <span class="status-tag sev-tag-${escapeHtml(ap.severity)}">${escapeHtml(ap.severity.toUpperCase())}</span>
+            </div>
+            <p class="finding-evidence">Evidência: ${escapeHtml(ap.evidence)}</p>
+            <p class="finding-rec"><strong>${escapeHtml(ap.targetFile)}</strong> — ${escapeHtml(ap.recommendation)}</p>
+          </article>
+        `).join('')
+      : '<p class="empty-msg">Nenhum anti-padrão relevante detectado neste escopo.</p>';
+
+    const recsHtml = recs.length
+      ? `
+        <h2 class="section-title" style="margin-top: 10px;">Plano de Evolução do Big-Harness (${recs.length})</h2>
+        <div class="card-list">
+          ${recs.map((rec) => `
+            <article class="finding-card">
+              <div class="finding-head">
+                <span class="finding-title">${escapeHtml(rec.priority)} · ${escapeHtml(rec.targetFile)}</span>
+              </div>
+              <p class="finding-rec">${escapeHtml(rec.action)}</p>
+            </article>
+          `).join('')}
+        </div>
+      `
+      : '';
+
+    $('report-findings').innerHTML = `
+      <h2 class="section-title">Diagnóstico &amp; Anti-Padrões (${apList.length})</h2>
+      <div class="card-list">${findingsHtml}</div>
+      ${recsHtml}
+    `;
+
+    $('report-md-preview').textContent = payload.markdown || '';
+  }
+
+  async function loadReport() {
+    const key = `${$('report-scope').value}|${currentConv()}`;
+    try {
+      const data = await getJson(`/api/report${buildReportQuery()}`);
+      lastReportPayload = data;
+      reportLoadedForKey = key;
+      renderReport(data);
+    } catch (err) {
+      showReportFeedback(`Erro ao gerar relatório: ${err.message}`, true);
+    }
+  }
+
+  async function copyReportMarkdown() {
+    try {
+      if (!lastReportPayload) await loadReport();
+      const text = lastReportPayload?.markdown || '';
+      if (!text) {
+        showReportFeedback('Relatório vazio — nada para copiar.', true);
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showReportFeedback('Markdown copiado! Cole no chat para evoluir o big-harness.');
+    } catch (err) {
+      showReportFeedback(`Falha ao copiar: ${err.message}`, true);
+    }
+  }
+
+  async function exportReportLocal() {
+    try {
+      const data = await getJson(`/api/report/export${buildReportQuery()}`);
+      lastReportPayload = { report: data.report, markdown: data.markdown };
+      reportLoadedForKey = `${$('report-scope').value}|${currentConv()}`;
+      renderReport(lastReportPayload);
+      showReportFeedback(`Salvo em: ${data.markdownPath}`);
+    } catch (err) {
+      showReportFeedback(`Erro ao salvar relatório: ${err.message}`, true);
+    }
+  }
+
   $('conv-select').addEventListener('change', (e) => {
     selectedConvId = e.target.value;
     lastSignature = '';
     refresh();
+    if (activeTab === 'reports') loadReport();
   });
+
+  $('report-scope').addEventListener('change', () => loadReport());
+  $('btn-refresh-report').addEventListener('click', () => loadReport());
+  $('btn-copy-report').addEventListener('click', () => copyReportMarkdown());
+  $('btn-export-report').addEventListener('click', () => exportReportLocal());
 
   async function refresh() {
     try {

@@ -18,7 +18,10 @@
             <span id="live-text">Standby</span>
           </span>
         </div>
-        <select id="conv-select" class="conv-select" aria-label="Selecionar sessão"></select>
+        <div class="header-controls">
+          <span id="conv-single-badge" class="conv-single-badge hidden"></span>
+          <select id="conv-select" class="conv-select hidden" aria-label="Selecionar sessão"></select>
+        </div>
       </div>
       <div class="header-meta">
         <span id="subtitle" class="meta-text">Carregando telemetria…</span>
@@ -91,6 +94,18 @@
         >
           Turnos <span id="tab-count-turns" class="tab-count">0</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          id="tabbtn-reports"
+          class="tab"
+          aria-controls="tab-reports"
+          aria-selected="false"
+          tabindex="-1"
+          data-tab="reports"
+        >
+          Relatórios <span id="tab-count-reports" class="tab-count">0</span>
+        </button>
       </nav>
 
       <section id="tab-agents" class="tab-panel active" role="tabpanel" aria-labelledby="tabbtn-agents">
@@ -110,6 +125,32 @@
       <section id="tab-turns" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-turns" hidden>
         <div id="turns-list" class="turns-list"></div>
         <p id="turns-empty" class="empty-msg hidden">Nenhum turno registrado nesta sessão ainda.</p>
+      </section>
+
+      <section id="tab-reports" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-reports" hidden>
+        <div class="report-toolbar">
+          <select id="report-scope" class="report-scope" aria-label="Escopo do relatório">
+            <option value="recent:10" selected>Últimas 10 sessões</option>
+            <option value="recent:5">Últimas 5 sessões</option>
+            <option value="recent:20">Últimas 20 sessões</option>
+            <option value="current">Sessão atual</option>
+          </select>
+          <div class="report-actions">
+            <button type="button" id="btn-refresh-report" class="action-btn">Atualizar</button>
+            <button type="button" id="btn-copy-report" class="action-btn action-primary">Copiar Markdown</button>
+            <button type="button" id="btn-export-report" class="action-btn">Salvar Local</button>
+          </div>
+        </div>
+
+        <div id="report-feedback" class="report-feedback hidden" role="status" aria-live="polite"></div>
+        <div id="report-scorecard" class="report-scorecard"></div>
+        <div id="report-coverage" class="report-section"></div>
+        <div id="report-findings" class="report-section"></div>
+
+        <details id="report-md-wrap" class="report-md-wrap">
+          <summary>Pré-visualizar Markdown para colar no chat</summary>
+          <pre id="report-md-preview" class="report-md-preview"></pre>
+        </details>
       </section>
     </main>
 
