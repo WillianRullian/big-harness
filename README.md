@@ -67,9 +67,9 @@ Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/R
 | **`code-reviewer`** | Sensor independente de `git diff` (`APPROVED` / `CHANGES_REQUESTED`). | `read_file`, `run_command` |
 | **`security-auditor`** | Auditor AppSec/OWASP com severidade, vetor e remediação. | `read_file`, `run_command`, `search_web` |
 
-- **Telemetria & Agent Monitor**:
-  - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, delegações e modelo ativo.
-  - Painel Sidecar UI ([`sidecars/agent_monitor/`](./plugins/harness-orchestrator/sidecars/agent_monitor/index.html)) com alto contraste (Light/Dark) e atualização automática a cada 1,5s.
+- **Telemetria & Agent Monitor (`v1.3.0`)**:
+  - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, erros, contagens de edição/verificação, delegações e modelo ativo.
+  - Painel Sidecar UI ([`sidecars/agent_monitor/`](./plugins/harness-orchestrator/sidecars/agent_monitor/index.html)) com alto contraste (Light/Dark), atualização automática a cada 1,5s, monitoramento da janela de contexto pós-`/compact` e nova aba **Relatórios** com diagnóstico do harness e exportação em 1 clique para Markdown/JSON (salvos localmente em `scratch/harness_reports/`, sempre fora do Git).
 
 ---
 
@@ -117,6 +117,7 @@ npx skills add WillianRullian/big-harness
 3. **No Terminal (CLI):**
    ```powershell
    node "$HOME\.gemini\antigravity\scratch\agent-monitor-cli.mjs"
+   node "$HOME\.gemini\antigravity\scratch\agent-monitor-cli.mjs" --report
    ```
 
 ---
@@ -144,6 +145,8 @@ Para evoluir suas skills, subagentes e o Agent Monitor continuamente:
    node ./scripts/audit-skills.mjs
    node --test ./scripts/tests/*.test.mjs
    node ./scripts/analyze-traces.mjs
+   node ./scripts/analyze-traces.mjs --limit 10 --markdown
+   node ./scripts/analyze-traces.mjs --limit 10 --export
    ```
 3. **Puxar alterações feitas direto em `$HOME/.gemini/config/` para o repositório**:
    - Windows: `.\scripts\sync-from-local.ps1`

@@ -23,5 +23,9 @@ Define o protocolo global para que o agente principal atue como Arquiteto/Planej
 ### 3. Skill (`skills/orchestrator-playbook/SKILL.md`)
 Playbook com padrões prontos para descoberta zero-noise, fan-out/fan-in paralelo via `run_workflow` com `model="flash"` e schemas JSON estritos, e pipeline `Implement -> Test -> Review`.
 
+### 4. Telemetria, Agent Monitor & Relatórios (`hooks/` + `sidecars/agent_monitor/`)
+- **`hooks/telemetry.mjs`**: Captura eventos de ciclo de vida, ferramenta atual, duração, erros e edições sem verificação por conversa isolada.
+- **`sidecars/agent_monitor/`**: Painel ao vivo (`Agentes`, `Turnos` e `Relatórios`) que agrega sessões pai↔subagentes, acompanha a janela de contexto pós-`/compact`, identifica anti-padrões (*Coordination Tax*, *Context Pollution*, *Cache Thrashing*, *Unverified Edits*, *Retry Hotspots*, skills ociosas) e exporta relatórios em Markdown/JSON para orientar melhorias no harness.
+
 ## Gerenciamento
 Na UI do Antigravity, abra a página de customizações do plugin via `[harness-orchestrator](customization://harness-orchestrator)` para ativar, desativar ou inspecionar seus componentes.
