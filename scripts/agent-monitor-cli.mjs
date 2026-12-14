@@ -2,20 +2,33 @@ import { pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const corePath = join(
+const sidecarDir = join(
   homedir(),
   '.gemini',
   'config',
   'plugins',
   'harness-orchestrator',
   'sidecars',
-  'agent_monitor',
-  'telemetry_core.mjs'
+  'agent_monitor'
 );
 
-const { buildTelemetrySnapshot } = await import(pathToFileURL(corePath).href);
+const { buildTelemetrySnapshot } = await import(pathToFileURL(join(sidecarDir, 'telemetry_core.mjs')).href);
+const { generateHarnessReport, renderHarnessReportMarkdown } = await import(pathToFileURL(join(sidecarDir, 'report_engine.mjs')).href);
 
-const targetConvId = process.argv[2] || '';
+const args = process.argv.slice(2);
+const wantsReport = args.includes('--report');
+const targetConvId = args.find((a) => !a.startsWith('--')) || '';
+
+if (wantsReport) {
+  const report = generateHarnessReport({
+    scope: targetConvId ? 'current' : 'recent',
+    conversationId: targetConvId,
+    limit: 10,
+  });
+  console.log(renderHarnessReportMarkdown(report));
+  process.exit(0);
+}
+
 const snapshot = buildTelemetrySnapshot(targetConvId);
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
@@ -36,6 +49,7 @@ const netTotal = t.inputTokens + t.outputTokens;
 
 console.log(`Session ID      : ${p.conversationId} | Subagents Linked: ${p.subagentCount || 0}`);
 console.log(`Selected Model  : ${p.selectedModel} | Current Phase: ${p.currentPhase} | Live: ${p.isLive ? 'ACTIVE' : 'IDLE'}`);
+console.log(`Context Window  : ${fmt(p.contextHealth?.currentContextWindow || 0)} tokens | Compacts: ${p.contextHealth?.compactCount || 0}`);
 console.log(`Total Used      : ${fmt(t.totalTokens)} tokens (Net In+Out: ${fmt(netTotal)})`);
 console.log(`  - Input New   : ${fmt(t.inputTokens)}`);
 console.log(`  - Cache Read  : ${fmt(t.cacheReadTokens)} (${t.cacheHitRatePct}% cache efficiency)`);
