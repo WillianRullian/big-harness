@@ -197,6 +197,38 @@ export function readConfiguredRoster(configDir = join(homedir(), '.gemini', 'con
   return roster;
 }
 
+export function readInstalledSkills(configDir = join(homedir(), '.gemini', 'config')) {
+  const skillsMap = new Map();
+  const scanSkillsDir = (dir, source) => {
+    try {
+      if (!existsSync(dir)) return;
+      for (const entry of readdirSync(dir)) {
+        const skillFile = join(dir, entry, 'SKILL.md');
+        if (existsSync(skillFile) && !skillsMap.has(entry)) {
+          skillsMap.set(entry, { name: entry, source });
+        }
+      }
+    } catch {
+      // ignore inaccessible skills dir
+    }
+  };
+
+  scanSkillsDir(join(configDir, 'skills'), 'global');
+
+  const pluginsDir = join(configDir, 'plugins');
+  try {
+    if (existsSync(pluginsDir)) {
+      for (const pluginName of readdirSync(pluginsDir)) {
+        scanSkillsDir(join(pluginsDir, pluginName, 'skills'), pluginName);
+      }
+    }
+  } catch {
+    // ignore inaccessible plugins dir
+  }
+
+  return [...skillsMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function emptyBucket(id, label, role, model) {
   return {
     id,
@@ -444,14 +476,44 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
   const pendingSubagentCalls = [];
   const childLinks = [];
   const childLinkIds = new Set();
+  const sentMessages = [];
   const definedSubagents = [];
   const recentTurns = [];
+
+  let compactCount = 0;
+  let turnsSinceCompact = 0;
+  let netTokensSinceCompact = 0;
+  let currentContextWindow = 0;
+  let peakContextWindow = 0;
+  let hasUserInput = false;
+
+  const skillsRead = {};
+  const toolCounts = {};
+  const editsByFile = {};
+  let transcriptErrorCount = 0;
+  let directReadFiles = 0;
+  let totalEdits = 0;
+  let verifiedEdits = 0;
+  let unverifiedEdits = 0;
+  let pendingEditsCount = 0;
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
     if (step.type === 'USER_INPUT') {
+      hasUserInput = true;
       selectedModel = parseModelSelection(step.content, selectedModel);
       currentPhase = 'Planner';
+      if (pendingEditsCount > 0) {
+        unverifiedEdits += pendingEditsCount;
+        pendingEditsCount = 0;
+      }
+      continue;
+    }
+
+    if (step.type === 'CHECKPOINT') {
+      compactCount += 1;
+      turnsSinceCompact = 0;
+      netTokensSinceCompact = 0;
       continue;
     }
 
@@ -467,24 +529,12 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
       if (senderMatch && senderMatch[1] !== 'system' && senderMatch[1] !== selfConvId) {
         const senderId = senderMatch[1];
         if (!childLinkIds.has(senderId)) {
-          const unpaired = pendingSubagentCalls.find((c) => !c.childConversationId);
-          if (unpaired) {
+          const unpairedIdx = pendingSubagentCalls.findIndex((c) => !c.childConversationId);
+          if (unpairedIdx >= 0) {
+            const [unpaired] = pendingSubagentCalls.splice(unpairedIdx, 1);
             unpaired.childConversationId = senderId;
             childLinkIds.add(senderId);
-            childLinks.push({ ...unpaired });
-          } else {
-            childLinkIds.add(senderId);
-            childLinks.push({
-              stepIndex: step.step_index,
-              at: step.created_at || '',
-              toolName: 'invoke_subagent',
-              typeName: 'subagent',
-              role: 'Subagente',
-              model: 'inherit',
-              workspace: 'inherit',
-              childConversationId: senderId,
-              childTranscriptPath: '',
-            });
+            childLinks.push({ ...unpaired, isCreationEdge: true });
           }
         }
       }
@@ -500,6 +550,7 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
               ...unpaired,
               childConversationId: created.conversationId,
               childTranscriptPath: resolveCompactTranscriptPath(created.logPath),
+              isCreationEdge: true,
             }
           : {
               stepIndex: step.step_index,
@@ -511,9 +562,19 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
               workspace: 'inherit',
               childConversationId: created.conversationId,
               childTranscriptPath: resolveCompactTranscriptPath(created.logPath),
+              isCreationEdge: true,
             };
         childLinkIds.add(created.conversationId);
         childLinks.push(link);
+      } else {
+        const gTxt = String(step.content || '');
+        const hasToolErr =
+          /"status"\s*:\s*"error"/i.test(gTxt)
+          || /Command exited with code [1-9]\d*/i.test(gTxt)
+          || /\b(?:EPERM|ENOENT|Target not found|not found in file)\b|^(?:Error|TypeError|SyntaxError|ReferenceError):/m.test(gTxt);
+        if (hasToolErr) {
+          transcriptErrorCount += 1;
+        }
       }
       continue;
     }
@@ -542,6 +603,14 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
     const outTok = Number(step.output_tokens) || 0;
     const stepTotalTok = inTok + cacheTok + outTok;
 
+    const stepContextWin = inTok + cacheTok;
+    if (stepContextWin > 0) {
+      currentContextWindow = stepContextWin;
+      if (stepContextWin > peakContextWindow) peakContextWindow = stepContextWin;
+    }
+    turnsSinceCompact += 1;
+    netTokensSinceCompact += inTok + outTok;
+
     const { sec: durSec, source: durSource } = resolveStepDurationSec(steps, i, mtimeMs, hookDurationByStep);
     const outTokSec = durSec > 0 ? outTok / durSec : 0;
     const totalTokSec = durSec > 0 ? stepTotalTok / durSec : 0;
@@ -568,7 +637,34 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
     bucket.lastActivity = `Step #${step.step_index}: ${bucket.lastTool}`;
 
     for (const tc of calls) {
+      const tcName = tc?.name ? String(tc.name) : '';
+      if (tcName) {
+        toolCounts[tcName] = (toolCounts[tcName] || 0) + 1;
+      }
       const args = tc?.args || {};
+      if (tcName === 'read_file') {
+        const readPath = unquote(args.Path || '');
+        const skillMatch = readPath.match(/(?:^|[\\/])skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i);
+        if (skillMatch) {
+          const sk = skillMatch[1];
+          skillsRead[sk] = (skillsRead[sk] || 0) + 1;
+        } else if (readPath) {
+          directReadFiles += 1;
+        }
+      } else if (tcName === 'edit_file' || tcName === 'write_file') {
+        totalEdits += 1;
+        pendingEditsCount += 1;
+        const rawTarget = unquote(args.Path || args.TargetFile || '');
+        const baseTarget = rawTarget ? basename(rawTarget) : '';
+        if (baseTarget) {
+          editsByFile[baseTarget] = (editsByFile[baseTarget] || 0) + 1;
+        }
+      } else if (tcName === 'run_command') {
+        if (pendingEditsCount > 0) {
+          verifiedEdits += pendingEditsCount;
+          pendingEditsCount = 0;
+        }
+      }
       if (tc?.name === 'invoke_subagent') {
         const subType = unquote(args.TypeName || 'self') || 'self';
         const subRole = unquote(args.Role || '');
@@ -646,18 +742,11 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
         }
       } else if (tc?.name === 'send_message') {
         const recipient = unquote(args.Recipient || '');
-        if (/^[a-f0-9-]{8,}$/i.test(recipient) && !childLinkIds.has(recipient)) {
-          childLinkIds.add(recipient);
-          childLinks.push({
+        if (recipient) {
+          sentMessages.push({
             stepIndex: step.step_index,
             at: step.created_at || '',
-            toolName: 'send_message',
-            typeName: 'subagent',
-            role: 'Subagente (send_message)',
-            model: 'inherit',
-            workspace: 'inherit',
-            childConversationId: recipient,
-            childTranscriptPath: '',
+            recipient,
           });
         }
       } else if (tc?.name === 'exit_plan_mode') {
@@ -743,6 +832,26 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
     }
   }
 
+  if (pendingEditsCount > 0) {
+    unverifiedEdits += pendingEditsCount;
+    pendingEditsCount = 0;
+  }
+
+  const toolErrors = Math.max(transcriptErrorCount, Number(hookConvState?.toolErrorsCount || 0));
+  const hookEditsUnverified = Number(hookConvState?.editsSinceVerify || 0);
+  if (totalEdits === 0 && hookEditsUnverified > 0) {
+    totalEdits = Math.max(hookEditsUnverified, Number(hookConvState?.editsCount || 0));
+    unverifiedEdits = hookEditsUnverified;
+    verifiedEdits = Math.max(0, totalEdits - unverifiedEdits);
+  }
+  const verificationRatePct = totalEdits > 0
+    ? Number(((verifiedEdits / totalEdits) * 100).toFixed(1))
+    : 100;
+  const retryHotspots = Object.entries(editsByFile)
+    .filter(([, edits]) => edits >= 4)
+    .map(([file, edits]) => ({ file, edits }))
+    .sort((a, b) => b.edits - a.edits);
+
   const agents = [...buckets.values()];
   const totals = computeTotalsFromBuckets(agents);
   totals.latestOutputTokSec = lastTurn?.outputTokSec || 0;
@@ -756,15 +865,38 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
     latestObservedModel,
     currentPhase,
     usesPlanExecute,
+    hasUserInput,
     isLive: Boolean(isConvLive),
     isSelfLive: Boolean(isConvLive),
     hookState: hookConvState || null,
     selfTotals,
     totals,
+    contextHealth: {
+      currentContextWindow,
+      peakContextWindow,
+      compactCount,
+      turnsSinceCompact,
+      netTokensSinceCompact,
+    },
+    diagnostics: {
+      skillsRead,
+      toolCounts,
+      toolErrors,
+      directReadFiles,
+      editsByFile,
+      editCycles: {
+        totalEdits,
+        verifiedEdits,
+        unverifiedEdits,
+        verificationRatePct,
+      },
+      retryHotspots,
+    },
     bucketsMap: buckets,
     agents,
     delegations,
     childLinks,
+    sentMessages,
     definedSubagents,
     selfRecentTurns: [...recentTurns],
     recentTurns: recentTurns.slice(-40).reverse(),
@@ -858,6 +990,13 @@ function summarizeChildMetrics(childParsed, childHook, fallbackModel, link, nowM
   };
 }
 
+function mergeCountMap(target, source) {
+  if (!source || typeof source !== 'object') return;
+  for (const [k, v] of Object.entries(source)) {
+    target[k] = (target[k] || 0) + (Number(v) || 0);
+  }
+}
+
 function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir, nowMs) {
   const rootParsed = parsedById.get(rootId);
   if (!rootParsed || !rootParsed.found) return null;
@@ -866,6 +1005,19 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
   for (const [id, b] of rootParsed.bucketsMap.entries()) {
     buckets.set(id, { ...b, instances: [...(b.instances || [])] });
   }
+
+  const skillsRead = {};
+  mergeCountMap(skillsRead, rootParsed.diagnostics?.skillsRead);
+  const toolCounts = {};
+  mergeCountMap(toolCounts, rootParsed.diagnostics?.toolCounts);
+  const editsByFile = {};
+  mergeCountMap(editsByFile, rootParsed.diagnostics?.editsByFile);
+
+  let toolErrors = Number(rootParsed.diagnostics?.toolErrors || 0);
+  let totalEdits = Number(rootParsed.diagnostics?.editCycles?.totalEdits || 0);
+  let verifiedEdits = Number(rootParsed.diagnostics?.editCycles?.verifiedEdits || 0);
+  let unverifiedEdits = Number(rootParsed.diagnostics?.editCycles?.unverifiedEdits || 0);
+  const directReadFiles = Number(rootParsed.diagnostics?.directReadFiles || 0);
 
   const allRecentTurns = [...rootParsed.selfRecentTurns];
   const visited = new Set([rootId]);
@@ -877,6 +1029,7 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
     if (!parsed?.childLinks?.length) return;
 
     for (const link of parsed.childLinks) {
+      if (link.isCreationEdge === false) continue;
       const childId = link.childConversationId;
       if (!childId || visited.has(childId)) continue;
       visited.add(childId);
@@ -886,6 +1039,16 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
       if (!childParsed && link.childTranscriptPath && existsSync(link.childTranscriptPath)) {
         childParsed = analyzeTranscript(link.childTranscriptPath, childHook, [], { nowMs, skipStandby: true });
         if (childParsed.found) parsedById.set(childId, childParsed);
+      }
+
+      if (childParsed?.found && childParsed.diagnostics) {
+        mergeCountMap(skillsRead, childParsed.diagnostics.skillsRead);
+        mergeCountMap(toolCounts, childParsed.diagnostics.toolCounts);
+        mergeCountMap(editsByFile, childParsed.diagnostics.editsByFile);
+        toolErrors += Number(childParsed.diagnostics.toolErrors || 0);
+        totalEdits += Number(childParsed.diagnostics.editCycles?.totalEdits || 0);
+        verifiedEdits += Number(childParsed.diagnostics.editCycles?.verifiedEdits || 0);
+        unverifiedEdits += Number(childParsed.diagnostics.editCycles?.unverifiedEdits || 0);
       }
 
       const metrics = summarizeChildMetrics(childParsed, childHook, rootParsed.selectedModel, link, nowMs);
@@ -1002,13 +1165,46 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
   const agents = [...buckets.values()];
   const isLive = Boolean(rootParsed.isSelfLive || agents.some((a) => a.status === 'ACTIVE'));
 
+  const contextHealth = rootParsed.contextHealth || {
+    currentContextWindow: 0,
+    peakContextWindow: 0,
+    compactCount: 0,
+    turnsSinceCompact: 0,
+    netTokensSinceCompact: 0,
+  };
+
+  const verificationRatePct = totalEdits > 0
+    ? Number(((verifiedEdits / totalEdits) * 100).toFixed(1))
+    : 100;
+  const retryHotspots = Object.entries(editsByFile)
+    .filter(([, edits]) => edits >= 4)
+    .map(([file, edits]) => ({ file, edits }))
+    .sort((a, b) => b.edits - a.edits);
+
+  const diagnostics = {
+    skillsRead,
+    toolCounts,
+    toolErrors,
+    directReadFiles,
+    editsByFile,
+    editCycles: {
+      totalEdits,
+      verifiedEdits,
+      unverifiedEdits,
+      verificationRatePct,
+    },
+    retryHotspots,
+  };
+
   const alerts = [];
-  const netInOut = totals.inputTokens + totals.outputTokens;
-  if (netInOut >= 150000) {
+  const winTok = contextHealth.currentContextWindow || 0;
+  const netPostCompact = contextHealth.netTokensSinceCompact || 0;
+  const turnsPostCompact = contextHealth.turnsSinceCompact || 0;
+  if (winTok >= 150000 || netPostCompact >= 150000 || turnsPostCompact >= 30) {
     alerts.push({
       code: 'CONTEXT_BUDGET_HIGH',
       severity: 'warn',
-      message: `Consumo líquido alto (${netInOut.toLocaleString('pt-BR')} tokens). Considere usar /compact para evitar context rot.`,
+      message: `Pressão alta de contexto (janela: ${winTok.toLocaleString('pt-BR')} · líquido pós-compact: ${netPostCompact.toLocaleString('pt-BR')} tok). Considere usar /compact para evitar context rot.`,
     });
   }
   if (totals.turns >= 5 && (totals.inputTokens + totals.cacheReadTokens) >= 20000 && totals.cacheHitRatePct < 70) {
@@ -1037,12 +1233,26 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
     isLive,
     subagentCount: linkedChildren.length,
     alerts,
+    contextHealth,
+    diagnostics,
     hookState: rootParsed.hookState,
     totals,
     agents,
     delegations: rootParsed.delegations,
     recentTurns,
   };
+}
+
+function createsCycle(childToParent, parentId, childId) {
+  let cursor = parentId;
+  const seen = new Set();
+  while (cursor) {
+    if (cursor === childId) return true;
+    if (seen.has(cursor)) return true;
+    seen.add(cursor);
+    cursor = childToParent.get(cursor);
+  }
+  return false;
 }
 
 export function buildTelemetrySnapshot(targetConvId = '', options = {}) {
@@ -1089,8 +1299,9 @@ export function buildTelemetrySnapshot(targetConvId = '', options = {}) {
   const childToParent = new Map();
   for (const [parentId, parsed] of parsedById.entries()) {
     for (const link of parsed.childLinks || []) {
+      if (link.isCreationEdge !== true) continue;
       const cid = link.childConversationId;
-      if (cid && cid !== parentId && !childToParent.has(cid)) {
+      if (cid && cid !== parentId && !childToParent.has(cid) && !createsCycle(childToParent, parentId, cid)) {
         childToParent.set(cid, parentId);
       }
     }
@@ -1112,6 +1323,11 @@ export function buildTelemetrySnapshot(targetConvId = '', options = {}) {
     primary = rootConversations[0] || null;
   }
 
+  const listedConversations = [...rootConversations];
+  if (primary && !listedConversations.some((c) => c.conversationId === primary.conversationId)) {
+    listedConversations.unshift(primary);
+  }
+
   const globalTotals = rootConversations.reduce(
     (acc, c) => {
       acc.conversations += 1;
@@ -1129,12 +1345,14 @@ export function buildTelemetrySnapshot(targetConvId = '', options = {}) {
     generatedAt: new Date(nowMs).toISOString(),
     hooksActive: Object.keys(hookState.conversations || {}).length > 0,
     primary,
-    conversations: rootConversations.map((c) => ({
+    conversations: listedConversations.map((c) => ({
       conversationId: c.conversationId,
       selectedModel: c.selectedModel,
       currentPhase: c.currentPhase,
       isLive: c.isLive,
       subagentCount: c.subagentCount,
+      currentContextWindow: c.contextHealth?.currentContextWindow || 0,
+      compactCount: c.contextHealth?.compactCount || 0,
       mtimeMs: c.mtimeMs,
       totals: c.totals,
     })),

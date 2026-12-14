@@ -111,6 +111,11 @@ function updateTelemetry(payload) {
     messages: [],
     definedSubagents: [],
     editsSinceVerify: 0,
+    editsCount: 0,
+    verifyCount: 0,
+    toolCallsCount: 0,
+    toolErrorsCount: 0,
+    recentToolErrors: [],
     lastEditAt: 0,
     lastVerifyAt: 0,
     updatedAt: now,
@@ -155,9 +160,11 @@ function updateTelemetry(payload) {
     const args = payload.toolCall?.args || {};
     const stepIdx = Number.isFinite(payload.stepIdx) ? payload.stepIdx : null;
     prev.currentTool = toolName;
+    prev.toolCallsCount = (Number(prev.toolCallsCount) || 0) + 1;
 
     if (toolName === 'edit_file' || toolName === 'write_file') {
       prev.editsSinceVerify = (Number(prev.editsSinceVerify) || 0) + 1;
+      prev.editsCount = (Number(prev.editsCount) || 0) + 1;
       prev.lastEditAt = now;
     }
 
@@ -213,8 +220,25 @@ function updateTelemetry(payload) {
   } else if (event === 'PostToolUse') {
     prev.status = 'ACTIVE';
     const postTool = String(payload.toolCall?.name || '');
+    const stepIdx = Number.isFinite(payload.stepIdx) ? payload.stepIdx : null;
+    if (payload.error) {
+      prev.toolErrorsCount = (Number(prev.toolErrorsCount) || 0) + 1;
+      const errMsg = typeof payload.error === 'string'
+        ? payload.error
+        : (payload.error?.message || 'error');
+      prev.recentToolErrors = [
+        ...(Array.isArray(prev.recentToolErrors) ? prev.recentToolErrors : []),
+        {
+          at: now,
+          stepIdx,
+          toolName: postTool,
+          message: String(errMsg).slice(0, 120),
+        },
+      ].slice(-25);
+    }
     if (postTool === 'run_command' && !payload.error) {
       prev.editsSinceVerify = 0;
+      prev.verifyCount = (Number(prev.verifyCount) || 0) + 1;
       prev.lastVerifyAt = now;
     }
     prev.currentTool = '';
