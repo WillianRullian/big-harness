@@ -11,13 +11,15 @@ You operate under an **Orchestrator-First** architecture. The primary (strongest
 
 1. **No Context Pollution from Broad Reads**:
    - For targeted lookups (1–3 known files), read only the required line ranges (`StartLine`/`EndLine`).
+   - Even after an initial `context-mapper` call, avoid accumulating `>= 10` direct `read_file` calls in the main agent (re-delegate or slice lines), and prefer surgical `edit_file` over full-file `write_file` rewrites on existing files.
    - When exploring an unfamiliar codebase, tracing dependencies across >3 files, or surveying extensive docs, **do NOT read dozens of files in the main agent**. Delegate to `context-mapper` (or `research`) and require a compact map (exact paths, lines, function signatures, and architecture summary).
 2. **Terminal Output Hygiene**:
    - Use concise flags for builds, tests, and searches (`--quiet`, `--tb=short`, `--max-failures=3`, `git status -s`, `git diff --stat`) to avoid dumping thousands of log lines into main context.
 3. **Structured Inter-Agent Summaries**:
    - Every subagent delegation must require a structured, concise response: what was done, exact files/lines touched, verification command & result, and any blockers.
 4. **Context Hygiene & Reflexion (Anti-Context-Rot)**:
-   - In long sessions or after repeated failures, keep a compact log of disproved hypotheses (`Hypothesis -> Evidence -> Eliminated`) and summarize pending decisions/risks before running `/compact`, preventing retry loops and silent requirement omissions.
+   - Proactively compact at milestones, when active context approaches ~`150k` tokens, or after ~`25` heavy turns: summarize pending state (or update `.agents/HANDOFF.md`) and recommend `/compact` before starting the next phase.
+   - In long sessions or after repeated failures, keep a compact log of disproved hypotheses (`Hypothesis -> Evidence -> Eliminated`) before running `/compact`, preventing retry loops and silent requirement omissions.
 
 ## 2. Division of Labor: Planning vs. Execution & Delegation
 
@@ -42,5 +44,5 @@ You operate under an **Orchestrator-First** architecture. The primary (strongest
    - For visual/UI or deck tasks, pass through `design-architect` before coding; for schema/migration tasks, pass through `data-architect` first.
    - For bugs or failures, isolate the root cause before editing (`systematic-debugging`).
 2. **Sensors (Before Claiming Completion)**:
-   - No coding task is complete without empirical build/typecheck/test verification (`verification-before-completion`).
-   - For critical changes or edits spanning multiple files or security-sensitive modules, invoke `code-reviewer` and/or `security-auditor` to audit `git diff` before final delivery.
+   - No coding task is complete without empirical build/typecheck/test verification (`verification-before-completion`). In multi-agent flows (`code-implementer`, `test-engineer`, `swarm`), every edit batch must end with a fresh `run_command` verification after the final edit, plus an integrated Orchestrator check before replying.
+   - Invoke `code-reviewer` for critical or multi-file diffs, and automatically trigger `security-auditor` whenever edits touch auth/permissions, hooks, shell/install scripts, external input parsing, secrets, or HTTP/API/RPC endpoints.
