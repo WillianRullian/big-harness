@@ -424,21 +424,29 @@
     `;
 
     const usedSkills = r.skills?.used || [];
+    const usedBuiltinSkills = r.skills?.usedBuiltin || [];
     const unusedSkills = r.skills?.unused || [];
     const topAgents = r.topAgents || [];
     const unusedAgents = r.unusedAgents || [];
 
     $('report-coverage').innerHTML = `
-      <h2 class="section-title">Cobertura de Skills &amp; Subagentes (${usedSkills.length}/${r.skills?.installedCount || 0} skills)</h2>
+      <h2 class="section-title">Skills do harness (${usedSkills.length}/${r.skills?.installedCount || 0}) &amp; Subagentes</h2>
       <div class="coverage-card">
         <div class="coverage-group">
-          <span class="coverage-label">Skills acionadas</span>
+          <span class="coverage-label">Skills do harness acionadas</span>
           <div class="chip-list">
             ${usedSkills.length
               ? usedSkills.map((s) => `<span class="chip chip-used">${escapeHtml(s.name)} (${s.count}x)</span>`).join('')
               : '<span class="meta-text">Nenhuma skill lida nas sessões deste escopo.</span>'}
           </div>
         </div>
+        ${usedBuiltinSkills.length ? `
+          <div class="coverage-group">
+            <span class="coverage-label">Skills built-in acionadas (${usedBuiltinSkills.length})</span>
+            <div class="chip-list">
+              ${usedBuiltinSkills.map((s) => `<span class="chip">${escapeHtml(s.name)} (${s.count}x)</span>`).join('')}
+            </div>
+          </div>` : ''}
         <div class="coverage-group">
           <span class="coverage-label">Skills não acionadas (${unusedSkills.length})</span>
           <div class="chip-list">

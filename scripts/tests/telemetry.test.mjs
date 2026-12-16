@@ -640,6 +640,135 @@ test('report_engine extracts skills, anti-patterns, renders sanitized Markdown, 
   }
 });
 
+test('report_engine separates builtin skills, disambiguates hotspot paths, catches high-volume reads and context bloat', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-cal-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const convId = '55555555-aaaa-bbbb-cccc-000000000005';
+  const childId = '66666666-aaaa-bbbb-cccc-000000000006';
+  const tp = (id) => join(appDataDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    const installedDir = join(configDir, 'skills', 'systematic-debugging');
+    mkdirSync(installedDir, { recursive: true });
+    writeFileSync(join(installedDir, 'SKILL.md'), '---\nname: systematic-debugging\ndescription: test\n---\n', 'utf-8');
+
+    const steps = [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T08:00:00.000Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 190000,
+        cache_read_tokens: 30000,
+        output_tokens: 500,
+        tool_calls: [
+          { name: 'read_file', args: { Path: join('skills', 'systematic-debugging', 'SKILL.md') } },
+          { name: 'read_file', args: { Path: join('builtin', 'skills', 'agy-customizations', 'SKILL.md') } },
+          { name: 'invoke_subagent', args: { TypeName: '"context-mapper"', Role: '"Explorer"' } },
+          { name: 'edit_file', args: { Path: join('skills', 'alpha', 'SKILL.md') } },
+          { name: 'edit_file', args: { Path: join('skills', 'alpha', 'SKILL.md') } },
+          { name: 'edit_file', args: { Path: join('skills', 'beta', 'SKILL.md') } },
+          { name: 'edit_file', args: { Path: join('skills', 'beta', 'SKILL.md') } },
+        ],
+      },
+      {
+        step_index: 2,
+        type: 'GENERIC',
+        created_at: '2026-12-13T08:00:01.000Z',
+        content: `Created the following subagent:\n${JSON.stringify({ conversationId: childId, logAbsoluteUri: pathToFileURL(tp(childId)).href })}`,
+      },
+    ];
+
+    for (let i = 3; i <= 27; i++) {
+      steps.push({
+        step_index: i,
+        type: 'PLANNER_RESPONSE',
+        created_at: `2026-12-13T08:00:${String(i).padStart(2, '0')}.000Z`,
+        model: 'gemini-4-neon-high',
+        input_tokens: 500,
+        cache_read_tokens: 10000,
+        output_tokens: 100,
+        tool_calls: [{ name: 'read_file', args: { Path: join('src', `f${i}.ts`) } }],
+      });
+    }
+
+    for (let j = 0; j < 4; j++) {
+      const idx = 28 + j;
+      steps.push({
+        step_index: idx,
+        type: 'PLANNER_RESPONSE',
+        created_at: `2026-12-13T08:00:${idx}.000Z`,
+        model: 'gemini-4-hydrogen-high',
+        input_tokens: 500,
+        cache_read_tokens: 10000,
+        output_tokens: 100,
+        tool_calls: [{ name: 'edit_file', args: { Path: join('src', 'widget.ts') } }],
+      });
+    }
+
+    steps.push({
+      step_index: 32,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-13T08:00:35.000Z',
+      model: 'gemini-4-hydrogen-high',
+      input_tokens: 500,
+      cache_read_tokens: 10000,
+      output_tokens: 100,
+      tool_calls: [{ name: 'run_command', args: {} }],
+    });
+
+    writeJsonl(tp(convId), steps);
+    writeJsonl(tp(childId), [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T08:00:02.000Z',
+        model: 'gemini-4-flash',
+        input_tokens: 500,
+        cache_read_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: [{ name: 'read_file', args: {} }],
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-13T08:00:03.000Z',
+        model: 'gemini-4-flash',
+        input_tokens: 500,
+        cache_read_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: [],
+      },
+    ]);
+
+    const nowMs = Date.parse('2026-12-13T08:02:00.000Z');
+    const report = generateHarnessReport({ scope: 'recent', limit: 5, appDataDir, configDir, nowMs });
+
+    assert.equal(report.skills.installedCount, 1);
+    assert.deepEqual(report.skills.used, [{ name: 'systematic-debugging', count: 1 }]);
+    assert.deepEqual(report.skills.usedBuiltin, [{ name: 'agy-customizations', count: 1 }]);
+
+    const retryAp = report.antiPatterns.find((a) => a.code === 'RETRY_HOTSPOTS');
+    assert.ok(retryAp);
+    assert.match(retryAp.evidence, /src\/widget\.ts \(4x\)/);
+    assert.doesNotMatch(retryAp.evidence, /SKILL\.md/);
+
+    const pollutionAp = report.antiPatterns.find((a) => a.code === 'CONTEXT_POLLUTION');
+    assert.ok(pollutionAp);
+
+    const bloatAp = report.antiPatterns.find((a) => a.code === 'CONTEXT_BLOAT_NO_COMPACT');
+    assert.ok(bloatAp);
+    assert.equal(bloatAp.severity, 'high');
+
+    const md = renderHarnessReportMarkdown(report);
+    assert.match(md, /Skills do harness acionadas \(1\/1\)/);
+    assert.match(md, /Skills built-in acionadas \(1\)/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('validate.mjs passes on the repository with 0 errors', () => {
   const out = execFileSync(process.execPath, [VALIDATE_SCRIPT], { encoding: 'utf-8' });
   assert.match(out, /\[OK\] big-harness validation passed/);

@@ -84,6 +84,8 @@ export function generateHarnessReport(options = {}) {
   let contextPollutionSessions = [];
   let cacheThrashingSessions = [];
   let unverifiedEditSessions = [];
+  let contextBloatSessions = [];
+  let hasSevereBloat = false;
   let retryHotspotList = [];
 
   for (const detail of details) {
@@ -154,6 +156,12 @@ export function generateHarnessReport(options = {}) {
       );
     }
 
+    const peakWin = Number(ch.peakContextWindow || 0);
+    if (peakWin >= 150000 && Number(ch.compactCount || 0) === 0) {
+      contextBloatSessions.push(`${detail.conversationId.slice(0, 8)} (pico ${fmtNum(peakWin)} tok, 0 compacts)`);
+      if (peakWin >= 200000) hasSevereBloat = true;
+    }
+
     let usedContextMapper = false;
     for (const a of detail.agents || []) {
       const engaged = a.turns > 0 || a.delegatedCalls > 0 || (Array.isArray(a.instances) && a.instances.length > 0);
@@ -213,8 +221,11 @@ export function generateHarnessReport(options = {}) {
       }
     }
 
-    if (Number(diag.directReadFiles || 0) >= 12 && !usedContextMapper) {
-      contextPollutionSessions.push(`${detail.conversationId.slice(0, 8)} (${diag.directReadFiles} leituras diretas sem context-mapper)`);
+    const directReads = Number(diag.directReadFiles || 0);
+    if (directReads >= 25) {
+      contextPollutionSessions.push(`${detail.conversationId.slice(0, 8)} (${directReads} leituras diretas no Orquestrador)`);
+    } else if (directReads >= 12 && !usedContextMapper) {
+      contextPollutionSessions.push(`${detail.conversationId.slice(0, 8)} (${directReads} leituras diretas sem context-mapper)`);
     }
   }
 
@@ -231,13 +242,16 @@ export function generateHarnessReport(options = {}) {
     .map((r) => r.name);
 
   const installedSkills = readInstalledSkills(configDir);
-  const usedSkills = [...skillsAgg.entries()]
+  const installedSkillSet = new Set(installedSkills.map((s) => s.name));
+  const allUsedSkills = [...skillsAgg.entries()]
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  const usedSkillSet = new Set(usedSkills.map((s) => s.name));
+  const usedSkills = allUsedSkills.filter((s) => installedSkillSet.has(s.name));
+  const usedBuiltinSkills = allUsedSkills.filter((s) => !installedSkillSet.has(s.name));
+  const usedInstalledSet = new Set(usedSkills.map((s) => s.name));
   const unusedSkills = installedSkills
     .map((s) => s.name)
-    .filter((name) => !usedSkillSet.has(name));
+    .filter((name) => !usedInstalledSet.has(name));
 
   const topTools = [...toolsAgg.entries()]
     .map(([name, count]) => ({ name, count }))
@@ -335,6 +349,18 @@ export function generateHarnessReport(options = {}) {
     });
   }
 
+  if (contextBloatSessions.length > 0) {
+    antiPatterns.push({
+      code: 'CONTEXT_BLOAT_NO_COMPACT',
+      severity: hasSevereBloat ? 'high' : 'medium',
+      title: 'Sessões com janela de contexto alta sem /compact',
+      count: contextBloatSessions.length,
+      evidence: contextBloatSessions.slice(0, 4).join('; '),
+      targetFile: 'plugins/harness-orchestrator/rules/AGENTS.md',
+      recommendation: 'Aplique /compact (ou crie .agents/HANDOFF.md) ao concluir marcos ou ultrapassar 150k tokens de janela para preservar throughput e evitar context rot.',
+    });
+  }
+
   if (totalToolCalls >= 10 && toolErrorRatePct >= 15) {
     antiPatterns.push({
       code: 'HIGH_TOOL_ERROR_RATE',
@@ -403,6 +429,7 @@ export function generateHarnessReport(options = {}) {
     skills: {
       installedCount: installedSkills.length,
       used: usedSkills,
+      usedBuiltin: usedBuiltinSkills,
       unused: unusedSkills,
     },
     topTools,
@@ -456,8 +483,13 @@ export function renderHarnessReportMarkdown(report) {
     `- **Subagentes ociosos (plugin):** ${report.unusedAgents?.length ? report.unusedAgents.map((n) => `\`${n}\``).join(', ') : 'Nenhum'}`
   );
   lines.push(
-    `- **Skills acionadas (${report.skills?.used?.length || 0}/${report.skills?.installedCount || 0}):** ${report.skills?.used?.length ? report.skills.used.map((s) => `\`${s.name}\` (${s.count}x)`).join(', ') : 'Nenhuma registrada'}`
+    `- **Skills do harness acionadas (${report.skills?.used?.length || 0}/${report.skills?.installedCount || 0}):** ${report.skills?.used?.length ? report.skills.used.map((s) => `\`${s.name}\` (${s.count}x)`).join(', ') : 'Nenhuma registrada'}`
   );
+  if (report.skills?.usedBuiltin?.length > 0) {
+    lines.push(
+      `- **Skills built-in acionadas (${report.skills.usedBuiltin.length}):** ${report.skills.usedBuiltin.map((s) => `\`${s.name}\` (${s.count}x)`).join(', ')}`
+    );
+  }
   lines.push(
     `- **Skills nunca acionadas:** ${report.skills?.unused?.length ? report.skills.unused.map((s) => `\`${s}\``).join(', ') : 'Nenhuma'}`
   );

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +26,28 @@ export function unquote(v) {
     }
   }
   return s;
+}
+
+export function formatSanitizedShortPath(rawPath) {
+  const parts = String(rawPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length === 0) return '';
+  const file = parts[parts.length - 1];
+  if (parts.length >= 2) {
+    const parent = parts[parts.length - 2];
+    const parentLower = parent.toLowerCase();
+    let osUser = '';
+    try {
+      osUser = String(userInfo().username || '').trim().toLowerCase();
+    } catch {
+      osUser = '';
+    }
+    const blocked = new Set(['users', 'home', 'documents', 'desktop', 'downloads', 'tmp', 'temp']);
+    if (osUser) blocked.add(osUser);
+    if (!parent.includes(':') && !blocked.has(parentLower)) {
+      return `${parent}/${file}`;
+    }
+  }
+  return file;
 }
 
 export function findAppDataDir() {
@@ -655,9 +677,9 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
         totalEdits += 1;
         pendingEditsCount += 1;
         const rawTarget = unquote(args.Path || args.TargetFile || '');
-        const baseTarget = rawTarget ? basename(rawTarget) : '';
-        if (baseTarget) {
-          editsByFile[baseTarget] = (editsByFile[baseTarget] || 0) + 1;
+        const shortTarget = rawTarget ? formatSanitizedShortPath(rawTarget) : '';
+        if (shortTarget) {
+          editsByFile[shortTarget] = (editsByFile[shortTarget] || 0) + 1;
         }
       } else if (tcName === 'run_command') {
         if (pendingEditsCount > 0) {
