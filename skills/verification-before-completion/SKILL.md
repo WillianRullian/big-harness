@@ -30,5 +30,8 @@ Never claim a task is "done", "fixed", or "working" based on inspection alone. A
 5. **Git Diff & Secret Hygiene**
    - Run `git status -s` and `git diff --stat` (plus inspect `git diff` for leaked secrets, API keys, `.env`/runtime state, OS usernames, or hardcoded local paths) so no debug logs or stray scratch files remain.
 
+6. **Multi-Agent & Subagent Closure**
+   - When edits are executed by subagents (`code-implementer`, `test-engineer`, `swarm`), confirm each worker ran a fresh verification command *after its final edit*, and execute an integrated build/test/validation run after merging parallel changes before claiming completion.
+
 ## Reporting Standard
 When reporting completion to the user, briefly cite the exact verification command(s) executed and their outcome.
