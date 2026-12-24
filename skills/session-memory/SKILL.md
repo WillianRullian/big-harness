@@ -1,0 +1,63 @@
+---
+name: session-memory
+description: >-
+  Manage persistent local session memory in an Obsidian-compatible Markdown vault
+  for cross-chat recall, project decisions, intentional patterns, and harness lessons.
+  Use when starting work on a recurring project, before running /compact, or when
+  annotating session intent so Agent Monitor avoids false positives.
+---
+
+# Session Memory (Local Obsidian Vault — Free Plan, Zero MCP)
+
+Store and recall semantic chat memory (the *why*, architectural decisions, and intentional trade-offs) in plain local Markdown files with YAML frontmatter. Open the vault directly in Obsidian (**free plan** — `sync` and `publish` disabled, no third-party plugins or external MCP required).
+
+## Vault Location
+
+Default local path (never commit to Git):
+- `~/.gemini/antigravity/scratch/harness_memory` (override with `HARNESS_MEMORY_DIR` or `--vault <path>`).
+
+## When to Recall Memory
+
+At the start of a recurring project or continuation chat:
+1. Run `list` or `search` with the project name to retrieve prior decisions without dumping entire transcripts:
+   ```bash
+   node "<skills>/session-memory/scripts/memory-vault.mjs" list
+   node "<skills>/session-memory/scripts/memory-vault.mjs" search "<project-or-topic>"
+   ```
+2. Read only the specific matching note(s) via `read_file`.
+
+## When to Save Memory
+
+Save a compact session note:
+- Before running `/compact` or closing a milestone on a long session.
+- Whenever a workflow choice was **intentional** (e.g., docs-only without build tests, iterative media/UI refinement, broad exploratory research) so Agent Monitor suppresses false positives transparently.
+
+```bash
+node "<skills>/session-memory/scripts/memory-vault.mjs" init
+node "<skills>/session-memory/scripts/memory-vault.mjs" save-session \
+  --session "<conversationId-or-shortId>" \
+  --project "<project-slug>" \
+  --type "<code|docs|creative-media|research|refactor>" \
+  --outcome "<completed|partial|blocked|abandoned>" \
+  --intentional "docs-only-no-build,iterative-refinement" \
+  --frictions "brief friction note" \
+  --lessons "actionable harness lesson" \
+  --summary "1-3 concise bullets summarizing outcome"
+```
+
+## Frontmatter Contract (Read by Agent Monitor)
+
+| Field | Allowed Values | Effect in `report_engine.mjs` |
+| :--- | :--- | :--- |
+| `task_type` | `code`, `docs`, `creative-media`, `research`, `refactor` | Classifies session context; `docs`/`creative-media`/`research` auto-suppress non-code `UNVERIFIED_EDITS` |
+| `intentional_patterns` | `docs-only-no-build`, `skip-verification-intentional` | Suppresses `UNVERIFIED_EDITS` |
+| `intentional_patterns` | `iterative-refinement` | Suppresses `RETRY_HOTSPOTS` |
+| `intentional_patterns` | `broad-research-reads` | Suppresses `CONTEXT_POLLUTION` |
+| `intentional_patterns` | `long-session-no-compact` | Suppresses `CONTEXT_BLOAT_NO_COMPACT` |
+| `real_frictions` | Free text list | Surfaced directly in Agent Monitor report Section 4 |
+| `harness_lessons` | Free text list | Surfaced directly in Agent Monitor report Section 4 |
+
+## Security Rules
+
+- NEVER store API keys, tokens, passwords, `.env` values, raw private prompts, or personal emails in vault notes.
+- Keep notes concise (`<= 60` lines) and link related entities with `[[projects/<slug>]]`.
