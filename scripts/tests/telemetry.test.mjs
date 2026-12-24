@@ -12,6 +12,7 @@ const TELEMETRY_HOOK = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'hooks
 const CORE_PATH = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'sidecars', 'agent_monitor', 'telemetry_core.mjs');
 const ANALYZER_PATH = join(REPO_ROOT, 'scripts', 'analyze-traces.mjs');
 const REPORT_ENGINE_PATH = join(REPO_ROOT, 'plugins', 'harness-orchestrator', 'sidecars', 'agent_monitor', 'report_engine.mjs');
+const MEMORY_VAULT_PATH = join(REPO_ROOT, 'skills', 'session-memory', 'scripts', 'memory-vault.mjs');
 const VALIDATE_SCRIPT = join(REPO_ROOT, 'scripts', 'validate.mjs');
 
 const { buildTelemetrySnapshot } = await import(pathToFileURL(CORE_PATH).href);
@@ -20,7 +21,14 @@ const {
   exportHarnessReport,
   generateHarnessReport,
   renderHarnessReportMarkdown,
+  scaffoldSessionMemoryNote,
 } = await import(pathToFileURL(REPORT_ENGINE_PATH).href);
+const {
+  initMemoryVault,
+  listMemoryNotes,
+  saveSessionNote,
+  searchMemoryNotes,
+} = await import(pathToFileURL(MEMORY_VAULT_PATH).href);
 
 function runHook(payload, envOverrides = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -764,6 +772,204 @@ test('report_engine separates builtin skills, disambiguates hotspot paths, catch
     const md = renderHarnessReportMarkdown(report);
     assert.match(md, /Skills do harness acionadas \(1\/1\)/);
     assert.match(md, /Skills built-in acionadas \(1\)/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('report_engine heuristics ignore docs-only edits, multi-turn refinement, media reads, and epoch resets', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-heuristics-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const convId = '77777777-aaaa-bbbb-cccc-000000000007';
+  const tp = join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(configDir, { recursive: true });
+    const steps = [];
+    let idx = 1;
+
+    // 5 distinct user turns refining the same .py file + editing .md docs without run_command
+    for (let t = 1; t <= 5; t++) {
+      steps.push({
+        step_index: idx++,
+        type: 'USER_INPUT',
+        created_at: `2026-12-20T10:0${t}:00.000Z`,
+        content: `Refinement pass ${t}`,
+      });
+      steps.push({
+        step_index: idx++,
+        type: 'PLANNER_RESPONSE',
+        created_at: `2026-12-20T10:0${t}:05.000Z`,
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        cache_read_tokens: 5000,
+        output_tokens: 150,
+        tool_calls: [
+          { name: 'edit_file', args: { Path: join('pipeline', 'audio.py') } },
+          { name: 'edit_file', args: { Path: join('docs', 'notes.md') } },
+          { name: 'run_command', args: {} },
+        ],
+      });
+    }
+
+    // Extra docs-only unverified edit (should NOT trigger UNVERIFIED_EDITS)
+    steps.push({
+      step_index: idx++,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-20T10:10:00.000Z',
+      model: 'gemini-4-neon-high',
+      input_tokens: 1000,
+      cache_read_tokens: 5000,
+      output_tokens: 100,
+      tool_calls: [{ name: 'write_file', args: { Path: join('docs', 'script.md') } }],
+    });
+
+    // 15 media reads + 10 code reads before CHECKPOINT
+    const mediaCalls = Array.from({ length: 15 }, (_, k) => ({
+      name: 'read_file',
+      args: { Path: join('frames', `shot${k}.png`) },
+    }));
+    const codeCallsA = Array.from({ length: 10 }, (_, k) => ({
+      name: 'read_file',
+      args: { Path: join('src', `a${k}.ts`) },
+    }));
+    steps.push({
+      step_index: idx++,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-20T10:11:00.000Z',
+      model: 'gemini-4-neon-high',
+      input_tokens: 1000,
+      cache_read_tokens: 5000,
+      output_tokens: 100,
+      tool_calls: [...mediaCalls, ...codeCallsA],
+    });
+    steps.push({
+      step_index: idx++,
+      type: 'CHECKPOINT',
+      created_at: '2026-12-20T10:12:00.000Z',
+      content: 'Compacted',
+    });
+    const codeCallsB = Array.from({ length: 10 }, (_, k) => ({
+      name: 'read_file',
+      args: { Path: join('src', `b${k}.ts`) },
+    }));
+    steps.push({
+      step_index: idx++,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-20T10:13:00.000Z',
+      model: 'gemini-4-neon-high',
+      input_tokens: 1000,
+      cache_read_tokens: 5000,
+      output_tokens: 100,
+      tool_calls: codeCallsB,
+    });
+
+    writeJsonl(tp, steps);
+
+    const report = generateHarnessReport({
+      scope: 'recent',
+      limit: 5,
+      appDataDir,
+      configDir,
+      nowMs: Date.parse('2026-12-20T10:15:00.000Z'),
+    });
+
+    const codes = new Set(report.antiPatterns.map((a) => a.code));
+    assert.equal(codes.has('UNVERIFIED_EDITS'), false);
+    assert.equal(codes.has('RETRY_HOTSPOTS'), false);
+    assert.equal(codes.has('CONTEXT_POLLUTION'), false);
+    assert.equal(report.sessions[0].verificationRatePct, 100);
+    assert.equal(report.sessions[0].maxDirectReadsInEpoch, 10);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('memory-vault initializes free-plan Obsidian config and report_engine suppresses intentional alerts', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-obsidian-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const memoryDir = join(appDataDir, 'scratch', 'harness_memory');
+  const convId = '88888888-aaaa-bbbb-cccc-000000000008';
+  const tp = join(appDataDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(configDir, { recursive: true });
+    const initRes = initMemoryVault({ memoryDir });
+    assert.equal(initRes.ok, true);
+    const corePlugins = JSON.parse(readFileSync(join(memoryDir, '.obsidian', 'core-plugins.json'), 'utf-8'));
+    assert.equal(corePlugins.sync, false);
+    assert.equal(corePlugins.publish, false);
+    assert.equal(corePlugins.graph, true);
+    assert.equal(existsSync(join(memoryDir, '00-Home.md')), true);
+
+    const steps = [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-21T09:00:00.000Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 180000,
+        cache_read_tokens: 40000,
+        output_tokens: 500,
+        tool_calls: [
+          { name: 'edit_file', args: { Path: join('src', 'app.ts') } },
+          { name: 'edit_file', args: { Path: join('src', 'app.ts') } },
+          { name: 'edit_file', args: { Path: join('src', 'app.ts') } },
+          { name: 'edit_file', args: { Path: join('src', 'app.ts') } },
+        ],
+      },
+    ];
+    writeJsonl(tp, steps);
+
+    const savedNote = saveSessionNote(
+      {
+        sessionId: convId,
+        project: 'demo-app',
+        taskType: 'code',
+        outcome: 'completed',
+        intentionalPatterns: ['skip-verification-intentional', 'iterative-refinement', 'long-session-no-compact'],
+        realFrictions: ['PowerShell quoting issue'],
+        harnessLessons: ['Use explicit semicolon checks on Windows'],
+        summary: 'Intentional rapid prototype session',
+        date: '2026-12-21',
+      },
+      { memoryDir }
+    );
+    assert.equal(existsSync(savedNote.notePath), true);
+    assert.equal(existsSync(savedNote.projectPath), true);
+
+    const listed = listMemoryNotes({ memoryDir });
+    assert.equal(listed.sessions.length, 1);
+    assert.ok(searchMemoryNotes('PowerShell', { memoryDir }).length >= 1);
+
+    const nowMs = Date.parse('2026-12-21T09:05:00.000Z');
+    const report = generateHarnessReport({ scope: 'recent', limit: 5, appDataDir, configDir, memoryDir, nowMs });
+
+    assert.equal(report.memory.vaultAvailable, true);
+    assert.equal(report.memory.documentedSessions, 1);
+    assert.equal(report.memory.suppressedCount >= 3, true);
+    assert.equal(report.memory.realFrictions.length, 1);
+    assert.equal(report.memory.harnessLessons.length, 1);
+
+    const codes = new Set(report.antiPatterns.map((a) => a.code));
+    assert.equal(codes.has('UNVERIFIED_EDITS'), false);
+    assert.equal(codes.has('RETRY_HOTSPOTS'), false);
+    assert.equal(codes.has('CONTEXT_BLOAT_NO_COMPACT'), false);
+
+    const md = renderHarnessReportMarkdown(report);
+    assert.match(md, /Memória de Sessões \(Vault Obsidian\)/);
+    assert.match(md, /PowerShell quoting issue/);
+
+    const exported = exportHarnessReport(report, { appDataDir, memoryDir, nowMs, markdown: md });
+    assert.equal(existsSync(exported.vaultReportPath), true);
+    const vaultReportContent = readFileSync(exported.vaultReportPath, 'utf-8');
+    assert.match(vaultReportContent, /\[\[sessions\/2026-12-21-88888888\]\]/);
+
+    const existingScaffold = scaffoldSessionMemoryNote(convId, { appDataDir, configDir, memoryDir, nowMs });
+    assert.equal(existingScaffold.ok, true);
+    assert.equal(existingScaffold.alreadyExists, true);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

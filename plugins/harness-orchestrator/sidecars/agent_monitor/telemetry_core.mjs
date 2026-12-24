@@ -8,6 +8,36 @@ const HOOK_LIVE_TTL_MS = 120000;
 const MAX_MEASURED_GAP_SEC = 300;
 const MIN_STEP_SEC = 0.5;
 
+const NON_VERIFIABLE_EXTS = new Set([
+  '.md', '.mdx', '.txt', '.rst', '.adoc', '.csv', '.tsv', '.svg',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.wav', '.mp4',
+  '.pdf', '.docx', '.pptx', '.xlsx', '.log',
+]);
+
+const MEDIA_READ_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico',
+  '.mp4', '.webm', '.mov', '.mp3', '.wav', '.m4a', '.ogg', '.flac', '.pdf',
+]);
+
+function getExtLower(rawPath) {
+  if (!rawPath) return '';
+  const clean = String(rawPath).trim().split(/[?#]/)[0];
+  const dot = clean.lastIndexOf('.');
+  if (dot < 0) return '';
+  const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  if (dot < slash) return '';
+  return clean.slice(dot).toLowerCase();
+}
+
+function isVerifiableEditPath(rawPath) {
+  if (!rawPath) return true;
+  return !NON_VERIFIABLE_EXTS.has(getExtLower(rawPath));
+}
+
+function isMediaReadPath(rawPath) {
+  return Boolean(rawPath && MEDIA_READ_EXTS.has(getExtLower(rawPath)));
+}
+
 const BUILTIN_SUBAGENTS = [
   { name: 'browser', kind: 'builtin', defaultModel: 'flash', tools: 'Webview UI Automation' },
   { name: 'research', kind: 'builtin', defaultModel: 'inherit', tools: 'Read-only Discovery' },
@@ -511,9 +541,14 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
 
   const skillsRead = {};
   const toolCounts = {};
-  const editsByFile = {};
+  let currentTurnEdits = {};
+  const maxEditsInSingleUserTurn = {};
+  const errorTurnEdits = {};
+  let turnHadError = false;
   let transcriptErrorCount = 0;
   let directReadFiles = 0;
+  let directReadsInCurrentEpoch = 0;
+  let maxDirectReadsInEpoch = 0;
   let totalEdits = 0;
   let verifiedEdits = 0;
   let unverifiedEdits = 0;
@@ -525,6 +560,8 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
       hasUserInput = true;
       selectedModel = parseModelSelection(step.content, selectedModel);
       currentPhase = 'Planner';
+      currentTurnEdits = {};
+      turnHadError = false;
       if (pendingEditsCount > 0) {
         unverifiedEdits += pendingEditsCount;
         pendingEditsCount = 0;
@@ -536,6 +573,9 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
       compactCount += 1;
       turnsSinceCompact = 0;
       netTokensSinceCompact = 0;
+      directReadsInCurrentEpoch = 0;
+      currentTurnEdits = {};
+      turnHadError = false;
       continue;
     }
 
@@ -596,6 +636,7 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
           || /\b(?:EPERM|ENOENT|Target not found|not found in file)\b|^(?:Error|TypeError|SyntaxError|ReferenceError):/m.test(gTxt);
         if (hasToolErr) {
           transcriptErrorCount += 1;
+          turnHadError = true;
         }
       }
       continue;
@@ -670,16 +711,29 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
         if (skillMatch) {
           const sk = skillMatch[1];
           skillsRead[sk] = (skillsRead[sk] || 0) + 1;
-        } else if (readPath) {
+        } else if (readPath && !isMediaReadPath(readPath)) {
           directReadFiles += 1;
+          directReadsInCurrentEpoch += 1;
+          if (directReadsInCurrentEpoch > maxDirectReadsInEpoch) {
+            maxDirectReadsInEpoch = directReadsInCurrentEpoch;
+          }
         }
       } else if (tcName === 'edit_file' || tcName === 'write_file') {
-        totalEdits += 1;
-        pendingEditsCount += 1;
         const rawTarget = unquote(args.Path || args.TargetFile || '');
+        if (isVerifiableEditPath(rawTarget)) {
+          totalEdits += 1;
+          pendingEditsCount += 1;
+        }
         const shortTarget = rawTarget ? formatSanitizedShortPath(rawTarget) : '';
         if (shortTarget) {
-          editsByFile[shortTarget] = (editsByFile[shortTarget] || 0) + 1;
+          currentTurnEdits[shortTarget] = (currentTurnEdits[shortTarget] || 0) + 1;
+          maxEditsInSingleUserTurn[shortTarget] = Math.max(
+            maxEditsInSingleUserTurn[shortTarget] || 0,
+            currentTurnEdits[shortTarget]
+          );
+          if (turnHadError) {
+            errorTurnEdits[shortTarget] = (errorTurnEdits[shortTarget] || 0) + 1;
+          }
         }
       } else if (tcName === 'run_command') {
         if (pendingEditsCount > 0) {
@@ -869,8 +923,8 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
   const verificationRatePct = totalEdits > 0
     ? Number(((verifiedEdits / totalEdits) * 100).toFixed(1))
     : 100;
-  const retryHotspots = Object.entries(editsByFile)
-    .filter(([, edits]) => edits >= 4)
+  const retryHotspots = Object.entries(maxEditsInSingleUserTurn)
+    .filter(([file, edits]) => edits >= 4 || ((errorTurnEdits[file] || 0) >= 2 && edits >= 3))
     .map(([file, edits]) => ({ file, edits }))
     .sort((a, b) => b.edits - a.edits);
 
@@ -905,7 +959,9 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
       toolCounts,
       toolErrors,
       directReadFiles,
-      editsByFile,
+      maxDirectReadsInEpoch,
+      editsByFile: maxEditsInSingleUserTurn,
+      errorTurnEdits,
       editCycles: {
         totalEdits,
         verifiedEdits,
@@ -1019,6 +1075,13 @@ function mergeCountMap(target, source) {
   }
 }
 
+function mergeMaxMap(target, source) {
+  if (!source || typeof source !== 'object') return;
+  for (const [k, v] of Object.entries(source)) {
+    target[k] = Math.max(target[k] || 0, Number(v) || 0);
+  }
+}
+
 function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir, nowMs) {
   const rootParsed = parsedById.get(rootId);
   if (!rootParsed || !rootParsed.found) return null;
@@ -1033,13 +1096,16 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
   const toolCounts = {};
   mergeCountMap(toolCounts, rootParsed.diagnostics?.toolCounts);
   const editsByFile = {};
-  mergeCountMap(editsByFile, rootParsed.diagnostics?.editsByFile);
+  mergeMaxMap(editsByFile, rootParsed.diagnostics?.editsByFile);
+  const errorTurnEdits = {};
+  mergeMaxMap(errorTurnEdits, rootParsed.diagnostics?.errorTurnEdits);
 
   let toolErrors = Number(rootParsed.diagnostics?.toolErrors || 0);
   let totalEdits = Number(rootParsed.diagnostics?.editCycles?.totalEdits || 0);
   let verifiedEdits = Number(rootParsed.diagnostics?.editCycles?.verifiedEdits || 0);
   let unverifiedEdits = Number(rootParsed.diagnostics?.editCycles?.unverifiedEdits || 0);
   const directReadFiles = Number(rootParsed.diagnostics?.directReadFiles || 0);
+  const maxDirectReadsInEpoch = Number(rootParsed.diagnostics?.maxDirectReadsInEpoch ?? directReadFiles);
 
   const allRecentTurns = [...rootParsed.selfRecentTurns];
   const visited = new Set([rootId]);
@@ -1066,7 +1132,8 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
       if (childParsed?.found && childParsed.diagnostics) {
         mergeCountMap(skillsRead, childParsed.diagnostics.skillsRead);
         mergeCountMap(toolCounts, childParsed.diagnostics.toolCounts);
-        mergeCountMap(editsByFile, childParsed.diagnostics.editsByFile);
+        mergeMaxMap(editsByFile, childParsed.diagnostics.editsByFile);
+        mergeMaxMap(errorTurnEdits, childParsed.diagnostics.errorTurnEdits);
         toolErrors += Number(childParsed.diagnostics.toolErrors || 0);
         totalEdits += Number(childParsed.diagnostics.editCycles?.totalEdits || 0);
         verifiedEdits += Number(childParsed.diagnostics.editCycles?.verifiedEdits || 0);
@@ -1199,7 +1266,7 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
     ? Number(((verifiedEdits / totalEdits) * 100).toFixed(1))
     : 100;
   const retryHotspots = Object.entries(editsByFile)
-    .filter(([, edits]) => edits >= 4)
+    .filter(([file, edits]) => edits >= 4 || ((errorTurnEdits[file] || 0) >= 2 && edits >= 3))
     .map(([file, edits]) => ({ file, edits }))
     .sort((a, b) => b.edits - a.edits);
 
@@ -1208,7 +1275,9 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
     toolCounts,
     toolErrors,
     directReadFiles,
+    maxDirectReadsInEpoch,
     editsByFile,
+    errorTurnEdits,
     editCycles: {
       totalEdits,
       verifiedEdits,

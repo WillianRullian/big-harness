@@ -7,6 +7,7 @@ import {
   exportHarnessReport,
   generateHarnessReport,
   renderHarnessReportMarkdown,
+  scaffoldSessionMemoryNote,
 } from './report_engine.mjs';
 
 function buildReportPayload(params = {}, fallbackConvId = '') {
@@ -76,6 +77,13 @@ if (SidecarApp && SidecarResponse) {
   app.api('/api/report/export', handleSidecarExport, 'GET');
   app.api('/api/report/export', handleSidecarExport, 'POST');
 
+  const handleSidecarMemoryScaffold = (data) => {
+    const conv = data?.conversationId || app.config?.conversationId || '';
+    return scaffoldSessionMemoryNote(conv);
+  };
+  app.api('/api/memory/scaffold', handleSidecarMemoryScaffold, 'GET');
+  app.api('/api/memory/scaffold', handleSidecarMemoryScaffold, 'POST');
+
   app.run();
 } else {
   const port = Number(process.env.PORT || 4789);
@@ -119,6 +127,13 @@ if (SidecarApp && SidecarResponse) {
       const saved = exportHarnessReport(payload.report, { markdown: payload.markdown });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ...saved, ...payload }));
+      return;
+    }
+    if (url.pathname === '/api/memory/scaffold' && (req.method === 'GET' || req.method === 'POST')) {
+      const body = req.method === 'POST' ? await readJsonBody(req) : {};
+      const conv = body.conversationId || url.searchParams.get('conversationId') || '';
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(scaffoldSessionMemoryNote(conv)));
       return;
     }
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

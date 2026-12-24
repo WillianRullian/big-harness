@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -7,6 +7,200 @@ import {
   readConfiguredRoster,
   readInstalledSkills,
 } from './telemetry_core.mjs';
+
+function resolveMemoryDir(options = {}) {
+  if (options.memoryDir) return options.memoryDir;
+  if (options.appDataDir !== undefined) {
+    return join(options.appDataDir || join(homedir(), '.gemini', 'antigravity'), 'scratch', 'harness_memory');
+  }
+  if (process.env.HARNESS_MEMORY_DIR) return process.env.HARNESS_MEMORY_DIR;
+  const baseAppData = findAppDataDir() || join(homedir(), '.gemini', 'antigravity');
+  return join(baseAppData, 'scratch', 'harness_memory');
+}
+
+function unquoteYamlScalar(raw) {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    try {
+      if (s.startsWith('"')) return String(JSON.parse(s));
+    } catch {
+      // fall through
+    }
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+function parseSimpleFrontmatter(content) {
+  const text = String(content || '').replace(/\r\n/g, '\n');
+  if (!text.startsWith('---\n')) return null;
+  const endIdx = text.indexOf('\n---', 4);
+  if (endIdx < 0) return null;
+
+  const block = text.slice(4, endIdx).split('\n');
+  const data = {};
+  let currentListKey = '';
+
+  for (const line of block) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (currentListKey && /^\s*-\s+/.test(line)) {
+      const val = unquoteYamlScalar(line.replace(/^\s*-\s+/, ''));
+      if (val) data[currentListKey].push(val);
+      continue;
+    }
+
+    const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (!kv) {
+      currentListKey = '';
+      continue;
+    }
+    const key = kv[1];
+    const rest = kv[2].trim();
+    currentListKey = '';
+
+    if (rest === '') {
+      data[key] = [];
+      currentListKey = key;
+    } else if (rest.startsWith('[') && rest.endsWith(']')) {
+      const inner = rest.slice(1, -1).trim();
+      data[key] = inner
+        ? inner.split(',').map((part) => unquoteYamlScalar(part)).filter(Boolean)
+        : [];
+    } else {
+      data[key] = unquoteYamlScalar(rest);
+    }
+  }
+  return data;
+}
+
+function readSessionMemories(memoryDir) {
+  const byId = new Map();
+  const sessionsDir = join(memoryDir, 'sessions');
+  const vaultAvailable = Boolean(memoryDir && existsSync(memoryDir));
+  if (!vaultAvailable || !existsSync(sessionsDir)) {
+    return { vaultAvailable, byId };
+  }
+
+  let files = [];
+  try {
+    files = readdirSync(sessionsDir).filter((f) => f.endsWith('.md') && f.toLowerCase() !== 'readme.md');
+  } catch {
+    return { vaultAvailable, byId };
+  }
+
+  for (const file of files) {
+    try {
+      const fm = parseSimpleFrontmatter(readFileSync(join(sessionsDir, file), 'utf-8'));
+      if (!fm) continue;
+      const sessionId = String(fm.session_id || '').trim();
+      const shortId = String(fm.short_id || (sessionId ? sessionId.slice(0, 8) : '')).trim();
+      if (!sessionId && !shortId) continue;
+
+      const toArr = (v) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean) : []);
+      const entry = {
+        filename: file,
+        stem: file.replace(/\.md$/i, ''),
+        sessionId,
+        shortId,
+        project: String(fm.project || '').trim(),
+        taskType: String(fm.task_type || '').trim(),
+        outcome: String(fm.outcome || '').trim(),
+        intentionalPatterns: toArr(fm.intentional_patterns),
+        realFrictions: toArr(fm.real_frictions),
+        harnessLessons: toArr(fm.harness_lessons),
+      };
+      if (sessionId) byId.set(sessionId, entry);
+      if (shortId) byId.set(shortId, entry);
+    } catch {
+      // ignore unreadable note
+    }
+  }
+
+  return { vaultAvailable, byId };
+}
+
+export function scaffoldSessionMemoryNote(conversationId = '', options = {}) {
+  const memoryDir = resolveMemoryDir(options);
+  const sessionsDir = join(memoryDir, 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+
+  const snapshotOpts = {
+    ...(options.appDataDir !== undefined ? { appDataDir: options.appDataDir } : {}),
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+  };
+  const snap = buildTelemetrySnapshot(conversationId || '', snapshotOpts);
+  const detail = snap.primary;
+  if (!detail) {
+    return { ok: false, error: 'Nenhuma sessão encontrada para criar nota.' };
+  }
+
+  const shortId = detail.conversationId.slice(0, 8);
+  const { byId } = readSessionMemories(memoryDir);
+  const existing = byId.get(detail.conversationId) || byId.get(shortId);
+  if (existing) {
+    return {
+      ok: true,
+      alreadyExists: true,
+      filename: existing.filename,
+      notePath: join(sessionsDir, existing.filename),
+      memoryDir,
+    };
+  }
+
+  const d = options.nowMs ? new Date(options.nowMs) : new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const filename = `${dateStr}-${shortId}.md`;
+  const notePath = join(sessionsDir, filename);
+  const t = detail.totals || {};
+  const skillsList = Object.keys(detail.diagnostics?.skillsRead || {});
+
+  const lines = [
+    '---',
+    'type: session-memory',
+    `session_id: ${JSON.stringify(detail.conversationId)}`,
+    `short_id: ${JSON.stringify(shortId)}`,
+    `date: ${dateStr}`,
+    'project: "big-harness"',
+    'task_type: code',
+    'outcome: completed',
+    'intentional_patterns: []',
+    'real_frictions: []',
+    'harness_lessons: []',
+    'tags: [session-memory]',
+    '---',
+    '',
+    `# Sessão \`${shortId}\``,
+    '',
+    '- **Projeto:** [[projects/big-harness]]',
+    `- **Modelo:** ${detail.selectedModel} | **Subagentes:** ${detail.subagentCount || 0} | **Tokens:** ${fmtNum(t.totalTokens)}`,
+    `- **Cache:** ${t.cacheHitRatePct || 0}% | **Verificação:** ${detail.diagnostics?.editCycles?.verificationRatePct ?? 100}%`,
+    skillsList.length ? `- **Skills detectadas:** ${skillsList.map((s) => `\`${s}\``).join(', ')}` : '- **Skills detectadas:** —',
+    '',
+    '## Contexto e Intenção',
+    '<!-- Opcional: adicione no frontmatter em intentional_patterns: docs-only-no-build, skip-verification-intentional, iterative-refinement, broad-research-reads, long-session-no-compact -->',
+    '- ',
+    '',
+    '## Atritos Reais (para melhorar o harness)',
+    '- ',
+    '',
+    '## Lições Aprendidas',
+    '- ',
+    '',
+  ];
+
+  writeFileSync(notePath, lines.join('\n'), 'utf-8');
+  return {
+    ok: true,
+    alreadyExists: false,
+    filename,
+    notePath,
+    memoryDir,
+  };
+}
 
 function pct(num, den) {
   if (!den || den <= 0) return 0;
@@ -43,6 +237,13 @@ export function generateHarnessReport(options = {}) {
   const targetConvId = scope === 'current' ? String(options.conversationId || '') : '';
   const overview = buildTelemetrySnapshot(targetConvId, snapshotOpts);
   const allRootConvs = overview.conversations || [];
+
+  const memoryDir = resolveMemoryDir(options);
+  const { vaultAvailable, byId: memoryById } = readSessionMemories(memoryDir);
+  const suppressedByMemory = [];
+  const realFrictions = [];
+  const harnessLessons = [];
+  let documentedSessions = 0;
 
   const details = [];
   if (scope === 'current') {
@@ -116,17 +317,59 @@ export function generateHarnessReport(options = {}) {
     for (const [tn, cnt] of Object.entries(diag.toolCounts || {})) {
       toolsAgg.set(tn, (toolsAgg.get(tn) || 0) + (Number(cnt) || 0));
     }
+    const shortId = detail.conversationId.slice(0, 8);
+    const mem = memoryById.get(detail.conversationId) || memoryById.get(shortId) || null;
+    const intentionalSet = new Set(mem?.intentionalPatterns || []);
+    if (mem) {
+      documentedSessions += 1;
+      for (const f of mem.realFrictions) {
+        realFrictions.push({ shortId, project: mem.project || 'geral', text: f });
+      }
+      for (const l of mem.harnessLessons) {
+        harnessLessons.push({ shortId, project: mem.project || 'geral', text: l });
+      }
+    }
+
+    const suppressUnverified = Boolean(
+      mem && (
+        ['docs', 'creative-media', 'research'].includes(mem.taskType)
+        || intentionalSet.has('docs-only-no-build')
+        || intentionalSet.has('skip-verification-intentional')
+      )
+    );
+    const suppressRetry = Boolean(
+      mem && (
+        mem.taskType === 'creative-media'
+        || intentionalSet.has('iterative-refinement')
+      )
+    );
+    const suppressPollution = Boolean(
+      mem && (
+        mem.taskType === 'research'
+        || intentionalSet.has('broad-research-reads')
+      )
+    );
+    const suppressBloat = Boolean(mem && intentionalSet.has('long-session-no-compact'));
+
     for (const hs of diag.retryHotspots || []) {
-      retryHotspotList.push({
-        shortId: detail.conversationId.slice(0, 8),
-        file: hs.file,
-        edits: hs.edits,
-      });
+      if (suppressRetry) {
+        suppressedByMemory.push({
+          shortId,
+          code: 'RETRY_HOTSPOTS',
+          reason: `Memória (${mem.taskType || 'intentional'}: ${hs.file})`,
+        });
+      } else {
+        retryHotspotList.push({
+          shortId,
+          file: hs.file,
+          edits: hs.edits,
+        });
+      }
     }
 
     sessions.push({
       conversationId: detail.conversationId,
-      shortId: detail.conversationId.slice(0, 8),
+      shortId,
       selectedModel: detail.selectedModel,
       currentPhase: detail.currentPhase,
       totalTokens: sessionTotal,
@@ -140,26 +383,54 @@ export function generateHarnessReport(options = {}) {
       toolCalls: sessionToolCalls,
       toolErrors: sessionToolErrors,
       directReadFiles: Number(diag.directReadFiles || 0),
+      maxDirectReadsInEpoch: Number(diag.maxDirectReadsInEpoch ?? diag.directReadFiles ?? 0),
       verificationRatePct: ec.verificationRatePct ?? 100,
       alerts: detail.alerts || [],
+      memory: mem
+        ? {
+            documented: true,
+            filename: mem.filename,
+            stem: mem.stem,
+            project: mem.project,
+            taskType: mem.taskType,
+            outcome: mem.outcome,
+            intentionalPatterns: mem.intentionalPatterns,
+          }
+        : { documented: false },
       mtimeMs: detail.mtimeMs || 0,
     });
 
     if (t.turns >= 5 && (t.inputTokens + t.cacheReadTokens) >= 20000 && t.cacheHitRatePct < 70) {
-      cacheThrashingSessions.push(`${detail.conversationId.slice(0, 8)} (${t.cacheHitRatePct}%)`);
+      cacheThrashingSessions.push(`${shortId} (${t.cacheHitRatePct}%)`);
     }
 
     const pendingHookUnverified = Number(detail.hookState?.editsSinceVerify || 0);
     if ((ec.totalEdits > 0 && ec.verificationRatePct < 80) || pendingHookUnverified > 0) {
-      unverifiedEditSessions.push(
-        `${detail.conversationId.slice(0, 8)} (${ec.verificationRatePct}%, pendentes=${Math.max(ec.unverifiedEdits || 0, pendingHookUnverified)})`
-      );
+      if (suppressUnverified) {
+        suppressedByMemory.push({
+          shortId,
+          code: 'UNVERIFIED_EDITS',
+          reason: `Memória (${mem.taskType || 'intentional'})`,
+        });
+      } else {
+        unverifiedEditSessions.push(
+          `${shortId} (${ec.verificationRatePct}%, pendentes=${Math.max(ec.unverifiedEdits || 0, pendingHookUnverified)})`
+        );
+      }
     }
 
     const peakWin = Number(ch.peakContextWindow || 0);
     if (peakWin >= 150000 && Number(ch.compactCount || 0) === 0) {
-      contextBloatSessions.push(`${detail.conversationId.slice(0, 8)} (pico ${fmtNum(peakWin)} tok, 0 compacts)`);
-      if (peakWin >= 200000) hasSevereBloat = true;
+      if (suppressBloat) {
+        suppressedByMemory.push({
+          shortId,
+          code: 'CONTEXT_BLOAT_NO_COMPACT',
+          reason: 'Memória (long-session-no-compact)',
+        });
+      } else {
+        contextBloatSessions.push(`${shortId} (pico ${fmtNum(peakWin)} tok, 0 compacts)`);
+        if (peakWin >= 200000) hasSevereBloat = true;
+      }
     }
 
     let usedContextMapper = false;
@@ -221,11 +492,19 @@ export function generateHarnessReport(options = {}) {
       }
     }
 
-    const directReads = Number(diag.directReadFiles || 0);
-    if (directReads >= 25) {
-      contextPollutionSessions.push(`${detail.conversationId.slice(0, 8)} (${directReads} leituras diretas no Orquestrador)`);
-    } else if (directReads >= 12 && !usedContextMapper) {
-      contextPollutionSessions.push(`${detail.conversationId.slice(0, 8)} (${directReads} leituras diretas sem context-mapper)`);
+    const epochReads = Number(diag.maxDirectReadsInEpoch ?? diag.directReadFiles ?? 0);
+    if (epochReads >= 25 || (epochReads >= 12 && !usedContextMapper)) {
+      if (suppressPollution) {
+        suppressedByMemory.push({
+          shortId,
+          code: 'CONTEXT_POLLUTION',
+          reason: `Memória (${mem.taskType || 'broad-research-reads'})`,
+        });
+      } else if (epochReads >= 25) {
+        contextPollutionSessions.push(`${shortId} (${epochReads} leituras diretas/ciclo no Orquestrador)`);
+      } else {
+        contextPollutionSessions.push(`${shortId} (${epochReads} leituras diretas/ciclo sem context-mapper)`);
+      }
     }
   }
 
@@ -433,6 +712,16 @@ export function generateHarnessReport(options = {}) {
       unused: unusedSkills,
     },
     topTools,
+    memory: {
+      vaultDir: memoryDir,
+      vaultAvailable,
+      documentedSessions,
+      totalAnalyzed: sessions.length,
+      suppressedCount: suppressedByMemory.length,
+      suppressedByMemory,
+      realFrictions,
+      harnessLessons,
+    },
     coordinationTaxFlags,
     antiPatterns,
     recommendations,
@@ -498,7 +787,21 @@ export function renderHarnessReportMarkdown(report) {
   }
   lines.push('');
 
-  lines.push('## 4. Anti-Padrões Detectados');
+  lines.push('## 4. Memória de Sessões (Vault Obsidian)');
+  const mem = report.memory || {};
+  lines.push(`- **Sessões documentadas:** ${mem.documentedSessions || 0}/${mem.totalAnalyzed ?? report.analyzedSessions ?? 0} | **Falsos positivos suprimidos por contexto:** ${mem.suppressedCount || 0}`);
+  if (mem.suppressedByMemory?.length > 0) {
+    lines.push('- **Suprimidos:** ' + mem.suppressedByMemory.slice(0, 8).map((s) => `\`${s.shortId}\` (\`${s.code}\`: ${s.reason})`).join('; '));
+  }
+  if (mem.realFrictions?.length > 0) {
+    lines.push('- **Atritos reais anotados:** ' + mem.realFrictions.slice(0, 6).map((f) => `\`${f.shortId}\`: ${f.text}`).join('; '));
+  }
+  if (mem.harnessLessons?.length > 0) {
+    lines.push('- **Lições anotadas:** ' + mem.harnessLessons.slice(0, 6).map((l) => `\`${l.shortId}\`: ${l.text}`).join('; '));
+  }
+  lines.push('');
+
+  lines.push('## 5. Anti-Padrões Detectados');
   if (!report.antiPatterns?.length) {
     lines.push('- Nenhum anti-padrão relevante detectado nas sessões analisadas.');
   } else {
@@ -508,7 +811,7 @@ export function renderHarnessReportMarkdown(report) {
   }
   lines.push('');
 
-  lines.push('## 5. Ações Recomendadas para Evoluir o `big-harness`');
+  lines.push('## 6. Ações Recomendadas para Evoluir o `big-harness`');
   if (!report.recommendations?.length) {
     lines.push('- Sem ajustes urgentes necessários no momento.');
   } else {
@@ -536,12 +839,39 @@ export function exportHarnessReport(report, options = {}) {
   writeFileSync(markdownPath, markdown, 'utf-8');
   writeFileSync(jsonPath, JSON.stringify(report, null, 2), 'utf-8');
 
+  let vaultReportPath = '';
+  const memoryDir = resolveMemoryDir(options);
+  if (options.mirrorToVault !== false && existsSync(memoryDir)) {
+    const vaultReportsDir = join(memoryDir, 'reports');
+    mkdirSync(vaultReportsDir, { recursive: true });
+    vaultReportPath = join(vaultReportsDir, mdName);
+    const sc = report?.scorecard || {};
+    const linkedSessions = (report?.sessions || [])
+      .filter((s) => s.memory?.documented && s.memory?.stem)
+      .map((s) => `- [[sessions/${s.memory.stem}]]`);
+    const vaultNote = [
+      '---',
+      'type: harness-report',
+      `date: ${String(report?.generatedAt || new Date().toISOString()).slice(0, 10)}`,
+      `sessions_analyzed: ${Number(report?.analyzedSessions || 0)}`,
+      `cache_hit_pct: ${Number(sc.avgCacheHitRatePct || 0)}`,
+      `verification_rate_pct: ${Number(sc.verificationRatePct ?? 100)}`,
+      'tags: [harness-report]',
+      '---',
+      '',
+      ...(linkedSessions.length ? ['## Sessões Documentadas Relacionadas', ...linkedSessions, ''] : []),
+      markdown,
+    ].join('\n');
+    writeFileSync(vaultReportPath, vaultNote, 'utf-8');
+  }
+
   return {
     ok: true,
     outputDir,
     filename: mdName,
     markdownPath,
     jsonPath,
+    vaultReportPath,
     generatedAt: report?.generatedAt || new Date().toISOString(),
   };
 }

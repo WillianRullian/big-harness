@@ -384,6 +384,7 @@
     if (!r) {
       $('report-scorecard').innerHTML = '<p class="empty-msg">Nenhum dado suficiente para gerar relatório.</p>';
       $('report-coverage').innerHTML = '';
+      $('report-memory').innerHTML = '';
       $('report-findings').innerHTML = '';
       $('report-md-preview').textContent = '';
       return;
@@ -473,6 +474,45 @@
       </div>
     `;
 
+    const mem = r.memory || {};
+    const suppressed = Array.isArray(mem.suppressedByMemory) ? mem.suppressedByMemory : [];
+    const frictions = Array.isArray(mem.realFrictions) ? mem.realFrictions : [];
+    const lessons = Array.isArray(mem.harnessLessons) ? mem.harnessLessons : [];
+
+    $('report-memory').innerHTML = `
+      <h2 class="section-title">Memória de Sessões (Obsidian · ${mem.documentedSessions || 0}/${mem.totalAnalyzed ?? r.analyzedSessions})</h2>
+      <div class="coverage-card">
+        <div class="coverage-group">
+          <span class="coverage-label">Status do cofre local</span>
+          <div class="chip-list">
+            <span class="chip ${mem.vaultAvailable ? 'chip-used' : 'chip-unused'}">${mem.vaultAvailable ? 'Cofre conectado' : 'Cofre ainda não iniciado'}</span>
+            <span class="chip">${suppressed.length} alerta(s) suprimido(s) por contexto</span>
+          </div>
+        </div>
+        ${suppressed.length ? `
+          <div class="coverage-group">
+            <span class="coverage-label">Falsos positivos suprimidos pela memória</span>
+            <ul class="memory-list">
+              ${suppressed.slice(0, 6).map((s) => `<li><code>${escapeHtml(s.shortId)}</code> · <code>${escapeHtml(s.code)}</code> — ${escapeHtml(s.reason)}</li>`).join('')}
+            </ul>
+          </div>` : ''}
+        ${frictions.length ? `
+          <div class="coverage-group">
+            <span class="coverage-label">Atritos reais anotados</span>
+            <ul class="memory-list">
+              ${frictions.slice(0, 5).map((f) => `<li><code>${escapeHtml(f.shortId)}</code>: ${escapeHtml(f.text)}</li>`).join('')}
+            </ul>
+          </div>` : ''}
+        ${lessons.length ? `
+          <div class="coverage-group">
+            <span class="coverage-label">Lições aprendidas anotadas</span>
+            <ul class="memory-list">
+              ${lessons.slice(0, 5).map((l) => `<li><code>${escapeHtml(l.shortId)}</code>: ${escapeHtml(l.text)}</li>`).join('')}
+            </ul>
+          </div>` : ''}
+      </div>
+    `;
+
     const findingsHtml = apList.length
       ? apList.map((ap) => `
           <article class="finding-card sev-${escapeHtml(ap.severity)}">
@@ -555,9 +595,26 @@
       lastReportPayload = { report: data.report, markdown: data.markdown };
       reportLoadedForKey = `${$('report-scope').value}|${currentConv()}`;
       renderReport(lastReportPayload);
-      showReportFeedback(`Salvo em: ${data.markdownPath}`);
+      const vaultMsg = data.vaultReportPath ? ` + cofre: ${data.vaultReportPath}` : '';
+      showReportFeedback(`Salvo em: ${data.markdownPath}${vaultMsg}`);
     } catch (err) {
       showReportFeedback(`Erro ao salvar relatório: ${err.message}`, true);
+    }
+  }
+
+  async function scaffoldMemoryNote() {
+    try {
+      const conv = currentConv();
+      const qs = conv ? `?conversationId=${encodeURIComponent(conv)}` : '';
+      const data = await getJson(`/api/memory/scaffold${qs}`);
+      if (!data?.ok) {
+        showReportFeedback(data?.error || 'Não foi possível criar nota no Obsidian.', true);
+        return;
+      }
+      const prefix = data.alreadyExists ? 'Nota já existe no Obsidian' : 'Nota pronta no Obsidian';
+      showReportFeedback(`${prefix}: ${data.notePath}`);
+    } catch (err) {
+      showReportFeedback(`Erro ao criar nota no Obsidian: ${err.message}`, true);
     }
   }
 
@@ -570,6 +627,7 @@
 
   $('report-scope').addEventListener('change', () => loadReport());
   $('btn-refresh-report').addEventListener('click', () => loadReport());
+  $('btn-scaffold-memory').addEventListener('click', () => scaffoldMemoryNote());
   $('btn-copy-report').addEventListener('click', () => copyReportMarkdown());
   $('btn-export-report').addEventListener('click', () => exportReportLocal());
 

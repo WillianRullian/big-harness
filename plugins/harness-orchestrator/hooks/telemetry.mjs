@@ -5,6 +5,20 @@ import { basename, dirname, join } from 'node:path';
 const STATE_DIR = process.env.HARNESS_TELEMETRY_DIR
   || join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state');
 
+const NON_VERIFIABLE_EXTS = new Set([
+  '.md', '.mdx', '.txt', '.rst', '.adoc', '.csv', '.tsv', '.svg',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.wav', '.mp4',
+  '.pdf', '.docx', '.pptx', '.xlsx', '.log',
+]);
+
+function isNonVerifiableDocOrAsset(rawPath) {
+  if (!rawPath) return false;
+  const clean = String(rawPath).trim().split(/[?#]/)[0];
+  const dot = clean.lastIndexOf('.');
+  if (dot < 0) return false;
+  return NON_VERIFIABLE_EXTS.has(clean.slice(dot).toLowerCase());
+}
+
 function unquote(v) {
   if (typeof v !== 'string') return v == null ? '' : String(v);
   const s = v.trim();
@@ -163,9 +177,12 @@ function updateTelemetry(payload) {
     prev.toolCallsCount = (Number(prev.toolCallsCount) || 0) + 1;
 
     if (toolName === 'edit_file' || toolName === 'write_file') {
-      prev.editsSinceVerify = (Number(prev.editsSinceVerify) || 0) + 1;
-      prev.editsCount = (Number(prev.editsCount) || 0) + 1;
-      prev.lastEditAt = now;
+      const targetPath = unquote(args.Path || args.TargetFile || '');
+      if (!isNonVerifiableDocOrAsset(targetPath)) {
+        prev.editsSinceVerify = (Number(prev.editsSinceVerify) || 0) + 1;
+        prev.editsCount = (Number(prev.editsCount) || 0) + 1;
+        prev.lastEditAt = now;
+      }
     }
 
     if (toolName === 'invoke_subagent') {

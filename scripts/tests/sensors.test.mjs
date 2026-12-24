@@ -24,7 +24,7 @@ function writeText(p, content) {
 test('auditSkills validates real repository budget/links and detects broken links on synthetic repo', () => {
   const realReport = auditSkills(REPO_ROOT);
   assert.equal(realReport.ok, true, realReport.errors.join('; '));
-  assert.equal(realReport.skillsCount, 17);
+  assert.equal(realReport.skillsCount, 18);
   assert.equal(realReport.agentsCount, 7);
   assert.equal(realReport.brokenLinks.length, 0);
   assert.ok(realReport.budget.totalBytes < realReport.budget.maxAlwaysOnBytes);
