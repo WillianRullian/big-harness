@@ -81,6 +81,11 @@ if (-not $PluginOnly) {
   }
 
   Write-Host "[OK] $($SkillDirs.Count) skills globais instaladas em: $TargetSkillsDir" -ForegroundColor Green
+
+  $MemoryVaultScript = Join-Path $RepoRoot "skills\session-memory\scripts\memory-vault.mjs"
+  if (Test-Path -LiteralPath $MemoryVaultScript) {
+    & node $MemoryVaultScript init
+  }
 }
 
 if (-not $SkillsOnly) {
@@ -102,3 +107,5 @@ Write-Host "  2. Para consultar telemetria no terminal:"
 Write-Host "     node `"$HOME\.gemini\antigravity\scratch\agent-monitor-cli.mjs`""
 Write-Host "  3. Para abrir o Agent Monitor no navegador / VS Code Simple Browser:"
 Write-Host "     node `"$ConfigRoot\plugins\harness-orchestrator\sidecars\agent_monitor\main.mjs`""
+Write-Host "  4. Para abrir o cofre gratuito de memoria no Obsidian (Abrir pasta como um cofre):"
+Write-Host "     $HOME\.gemini\antigravity\scratch\harness_memory"

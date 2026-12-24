@@ -1,6 +1,6 @@
 # big-harness
 
-Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **17 skills curadas e 100% offline**, **7 subagentes especialistas**, **hooks de telemetria**, analisador de traces e painel ao vivo **Agent & Token Monitor**.
+Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **18 skills curadas e 100% offline**, **7 subagentes especialistas**, **hooks de telemetria**, analisador de traces, **cofre local gratuito compatível com Obsidian** e painel ao vivo **Agent & Token Monitor**.
 
 ---
 
@@ -13,7 +13,7 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 
 ---
 
-## Catálogo de Skills (17 Skills)
+## Catálogo de Skills (18 Skills)
 
 ### 1. Core de Engenharia de Software
 | Skill | Descrição | Arquivo |
@@ -47,6 +47,7 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 | **`presentation-deck`** | Arquitetura *spec-first* (`deck-spec.json`) com 5 templates modernos anti-AI (`modern-templates.md`), 8 arquétipos assimétricos, sensor de ritmo/anti-slop e Web Deck / PPTX editável. | [SKILL.md](./skills/presentation-deck/SKILL.md) |
 | **`api-and-database-design`** | Contratos REST/RPC idempotentes, migrations *expand-and-contract*, índices, prevenção de N+1 e sensor [`audit-sql-migrations.mjs`](./skills/api-and-database-design/scripts/audit-sql-migrations.mjs). | [SKILL.md](./skills/api-and-database-design/SKILL.md) |
 | **`git-and-release-hygiene`** | Conventional Commits granulares, auditoria pré-push de segredos/PII ([`audit-diff.mjs`](./skills/git-and-release-hygiene/scripts/audit-diff.mjs)), SemVer e checklist de release. | [SKILL.md](./skills/git-and-release-hygiene/SKILL.md) |
+| **`session-memory`** | Memória persistente entre chats em cofre Markdown local compatível com Obsidian gratuito (zero MCP externo) via [`memory-vault.mjs`](./skills/session-memory/scripts/memory-vault.mjs). | [SKILL.md](./skills/session-memory/SKILL.md) |
 
 ---
 
@@ -67,16 +68,16 @@ Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/R
 | **`code-reviewer`** | Sensor independente de `git diff` (`APPROVED` / `CHANGES_REQUESTED`). | `read_file`, `run_command` |
 | **`security-auditor`** | Auditor AppSec/OWASP com severidade, vetor e remediação. | `read_file`, `run_command`, `search_web` |
 
-- **Telemetria & Agent Monitor (`v1.3.0`)**:
-  - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, erros, contagens de edição/verificação, delegações e modelo ativo.
-  - Painel Sidecar UI ([`sidecars/agent_monitor/`](./plugins/harness-orchestrator/sidecars/agent_monitor/index.html)) com alto contraste (Light/Dark), atualização automática a cada 1,5s, monitoramento da janela de contexto pós-`/compact` e nova aba **Relatórios** com diagnóstico do harness e exportação em 1 clique para Markdown/JSON (salvos localmente em `scratch/harness_reports/`, sempre fora do Git).
+- **Telemetria & Agent Monitor (`v1.4.0`)**:
+  - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, erros, contagens de edição/verificação (ignorando docs/assets), delegações e modelo ativo.
+  - Painel Sidecar UI ([`sidecars/agent_monitor/`](./plugins/harness-orchestrator/sidecars/agent_monitor/index.html)) com alto contraste (Light/Dark), atualização automática a cada 1,5s, monitoramento da janela de contexto pós-`/compact` e aba **Relatórios** com integração ao cofre **Obsidian** (nota de sessão em 1 clique, supressão transparente de falsos positivos por contexto e espelhamento de relatórios em `scratch/harness_memory/reports/`).
 
 ---
 
 ## Como Instalar em Outras Máquinas
 
 ### Opção A — Ambiente Completo no Antigravity (Windows PowerShell)
-Instala as **16 skills globais** (+ `orchestrator-playbook` no plugin = **17 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor**:
+Instala as **17 skills globais** (+ `orchestrator-playbook` no plugin = **18 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor** + inicializa o **cofre local gratuito do Obsidian** em `~/.gemini/antigravity/scratch/harness_memory`:
 
 ```powershell
 git clone https://github.com/WillianRullian/big-harness.git

@@ -18,7 +18,7 @@ You operate under an **Orchestrator-First** architecture. The primary (strongest
 3. **Structured Inter-Agent Summaries**:
    - Every subagent delegation must require a structured, concise response: what was done, exact files/lines touched, verification command & result, and any blockers.
 4. **Context Hygiene & Reflexion (Anti-Context-Rot)**:
-   - Proactively compact at milestones, when active context approaches ~`150k` tokens, or after ~`25` heavy turns: summarize pending state (or update `.agents/HANDOFF.md`) and recommend `/compact` before starting the next phase.
+   - Proactively compact at milestones, when active context approaches ~`150k` tokens, or after ~`25` heavy turns: summarize pending state (or update `.agents/HANDOFF.md` / `session-memory` vault note) and recommend `/compact` before starting the next phase.
    - In long sessions or after repeated failures, keep a compact log of disproved hypotheses (`Hypothesis -> Evidence -> Eliminated`) before running `/compact`, preventing retry loops and silent requirement omissions.
 
 ## 2. Division of Labor: Planning vs. Execution & Delegation

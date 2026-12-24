@@ -84,6 +84,11 @@ if [ "$PLUGIN_ONLY" = false ]; then
   fi
 
   echo "[OK] $COUNT skills globais instaladas em: $TARGET_SKILLS"
+
+  MEMORY_VAULT_SCRIPT="$REPO_ROOT/skills/session-memory/scripts/memory-vault.mjs"
+  if [ -f "$MEMORY_VAULT_SCRIPT" ]; then
+    node "$MEMORY_VAULT_SCRIPT" init
+  fi
 fi
 
 if [ "$SKILLS_ONLY" = false ]; then
@@ -101,3 +106,4 @@ echo "Proximos passos:"
 echo "  1. Reinicie ou abra uma nova sessao no Antigravity para carregar skills, regras e hooks."
 echo "  2. Telemetria no terminal: node \"$SCRATCH_DIR/agent-monitor-cli.mjs\""
 echo "  3. Servidor standalone do Agent Monitor: node \"$CONFIG_ROOT/plugins/harness-orchestrator/sidecars/agent_monitor/main.mjs\""
+echo "  4. Cofre gratuito de memoria no Obsidian: $SCRATCH_DIR/harness_memory"
