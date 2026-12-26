@@ -222,6 +222,9 @@ test('compile-blockout and audit-mesh handle all primitives, modifiers, watertig
     const html = readFileSync(compiled.outputs.previewPath, 'utf-8');
     assert.ok(!/https?:\/\//i.test(html), 'preview-blockout.html must be 100% offline with zero external URLs');
     assert.ok(html.includes('unit-rig'));
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'preview-blockout.html must contain an inline script');
+    assert.doesNotThrow(() => new Function(scriptMatch[1]), 'inline preview script must have valid JS syntax');
 
     const glbAudit = auditMeshFile(compiled.outputs.glbPath, { mode: 'blockout', requireWatertight: true, spec });
     assert.equal(glbAudit.ok, true, JSON.stringify(glbAudit.blockers));
