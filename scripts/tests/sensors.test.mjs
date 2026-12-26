@@ -28,6 +28,12 @@ const { auditMeshFile, analyzeMeshGeometry } = await import(
 const { scaffoldThreejsStudio } = await import(
   pathToFileURL(join(REPO_ROOT, 'skills', '3d-modeling', 'scripts', 'scaffold-threejs-studio.mjs')).href
 );
+const { buildPbrViewer } = await import(
+  pathToFileURL(join(REPO_ROOT, 'skills', '3d-modeling', 'scripts', 'render-pbr-viewer.mjs')).href
+);
+const { scaffoldCadBlender } = await import(
+  pathToFileURL(join(REPO_ROOT, 'skills', '3d-modeling', 'scripts', 'scaffold-cad-blender.mjs')).href
+);
 
 function writeText(p, content) {
   mkdirSync(dirname(p), { recursive: true });
@@ -38,7 +44,7 @@ test('auditSkills validates real repository budget/links and detects broken link
   const realReport = auditSkills(REPO_ROOT);
   assert.equal(realReport.ok, true, realReport.errors.join('; '));
   assert.equal(realReport.skillsCount, 19);
-  assert.equal(realReport.agentsCount, 7);
+  assert.equal(realReport.agentsCount, 8);
   assert.equal(realReport.brokenLinks.length, 0);
   assert.equal(realReport.warnings.length, 0, realReport.warnings.join('; '));
   assert.ok(realReport.budget.totalBytes < realReport.budget.maxAlwaysOnBytes);
@@ -275,6 +281,57 @@ test('scaffoldThreejsStudio creates valid local Three.js studio files', () => {
     for (const jsFile of ['server.mjs', 'studio.js', 'build-model.mjs']) {
       execFileSync(process.execPath, ['--check', join(tempRoot, jsFile)], { stdio: 'pipe' });
     }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('render-pbr-viewer generates offline GGX PBR HTML with dynamic contact shadows and valid JS/CSS', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-pbr-test-'));
+  try {
+    const spec = {
+      meta: { name: 'pbr-lamp', units: 'm', groundToZero: true },
+      budget: { detailMaxTris: 20000 },
+      materials: {
+        metal: { color: '#475569', roughness: 0.35, metalness: 0.85, finish: 'brushed' },
+        glow: { color: '#f59e0b', roughness: 0.2, metalness: 0.1, finish: 'emissive' },
+      },
+      parts: [
+        { id: 'base', shape: 'cylinder', params: { radius: 0.12, height: 0.03, radialSegments: 24 }, material: 'metal', position: [0, 0.015, 0] },
+        { id: 'stem', shape: 'cylinder', params: { radius: 0.015, height: 0.28, radialSegments: 20 }, material: 'metal', position: [0, 0.16, 0] },
+        { id: 'bulb', shape: 'sphere', params: { radius: 0.04, widthSegments: 16, heightSegments: 12 }, material: 'glow', position: [0, 0.32, 0] },
+      ],
+    };
+    const specPath = join(tempRoot, 'model-spec.json');
+    const outPath = join(tempRoot, 'preview-pbr.html');
+    writeFileSync(specPath, JSON.stringify(spec, null, 2), 'utf-8');
+
+    const res = buildPbrViewer(specPath, outPath, { mode: 'detail' });
+    assert.equal(res.ok, true);
+    assert.ok(res.contactShadowsCount >= 1);
+    const html = readFileSync(outPath, 'utf-8');
+    assert.ok(!/https?:\/\//i.test(html), 'preview-pbr.html must have zero external URLs');
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'preview-pbr.html must contain inline script');
+    assert.doesNotThrow(() => new Function(scriptMatch[1]), 'inline PBR script must have valid JS syntax');
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('scaffoldCadBlender generates syntax-valid Python scripts for build123d, manifold3d, and blender', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-cad-test-'));
+  try {
+    const res = scaffoldCadBlender(tempRoot, { track: 'all' });
+    assert.equal(res.ok, true);
+    for (const f of ['build_build123d.py', 'build_manifold.py', 'build_blender.py', 'README.md']) {
+      assert.ok(existsSync(join(tempRoot, f)), `Missing CAD/Blender template: ${f}`);
+    }
+    execFileSync(
+      'python',
+      ['-m', 'py_compile', join(tempRoot, 'build_build123d.py'), join(tempRoot, 'build_manifold.py'), join(tempRoot, 'build_blender.py')],
+      { stdio: 'pipe' }
+    );
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
