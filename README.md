@@ -10,6 +10,102 @@ Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, prese
 - **Carregamento Progressivo (`skills/`)**: Cada skill segue o padrão aberto (`agentskills.io`) com frontmatter `SKILL.md` enxuto, carregando apenas metadados no início da sessão e o procedimento completo sob demanda.
 - **Portões *Guides* & *Sensors***: Especificação/TDD antes de codificar (*Guides*) + validação empírica de build/testes e auditoria independente de `git diff` antes de encerrar (*Sensors*).
 - **Telemetria em Tempo Real (`hooks.json` + `sidecars/agent_monitor/`)**: Rastreia agentes ativos, fase atual (Planner vs. Executor), modelo utilizado, velocidade (`tok/s`) e consumo acumulado de tokens (Input, Cache, Output).
+- **Memória Persistente Local (`session-memory` + Obsidian Gratuito)**: Persiste decisões, padrões intencionais, hubs de projeto e lições do harness em Markdown local (`~/.gemini/antigravity/scratch/harness_memory/`), sem MCPs externos e estritamente fora do Git.
+
+### Diagrama da Arquitetura
+
+```mermaid
+flowchart TB
+    USER["Usuário / Tarefa"]
+    RULE["Regra Always-On: rules/AGENTS.md"]
+    ORCH["Orquestrador (Planner + Executor)"]
+
+    subgraph knowledge["Conhecimento Sob Demanda (18 Skills Offline)"]
+        SK_CORE["Core Engenharia (4)"]
+        SK_LLM["LLM e Agentes (3)"]
+        SK_UI["UI/UX e Web (3)"]
+        SK_OPS["Docs, Dados e Ops (8)"]
+    end
+
+    subgraph agents["Delegação Especializada (7 Subagentes + Workflows)"]
+        subgraph guides["Guides (Read-Only)"]
+            A_MAP["context-mapper"]
+            A_DES["design-architect"]
+            A_DAT["data-architect"]
+        end
+        subgraph execution["Execução (Escrita Controlada)"]
+            A_IMP["code-implementer"]
+            A_TST["test-engineer"]
+            A_WF["run_workflow / swarm"]
+        end
+        subgraph sensors["Sensors (Auditoria Pós-Ação)"]
+            A_REV["code-reviewer"]
+            A_SEC["security-auditor"]
+        end
+    end
+
+    subgraph obs["Observabilidade, Memória e Evolução (100% Local)"]
+        HOOK["hooks/telemetry.mjs"]
+        CORE["telemetry_core.mjs + report_engine.mjs"]
+        MON["Agent Monitor (Sidecar UI :4789 + CLI)"]
+        VAULT["Cofre Obsidian Gratuito (sessions, projects, lessons, reports)"]
+    end
+
+    USER --> ORCH
+    RULE -.->|"guia contexto e portões"| ORCH
+    ORCH -.->|"carregamento progressivo"| knowledge
+
+    ORCH -->|"planeja e mapeia"| guides
+    guides -->|"blueprints e mapas"| execution
+    execution -->|"diff e testes"| sensors
+    sensors -->|"APPROVED / achados"| ORCH
+
+    ORCH -->|"eventos de sessão e Stop"| HOOK
+    HOOK -->|"traces locais"| CORE
+    HOOK -.->|"auto-scaffold no Stop (≥ 5 turnos)"| VAULT
+    CORE -->|"métricas e relatórios"| MON
+    MON <-->|"nota 1 clique e espelhamento"| VAULT
+    VAULT -.->|"suprime falsos positivos"| CORE
+    VAULT -.->|"memória entre chats e lições"| ORCH
+```
+
+### Topologia de Arquivos e Fronteira de Privacidade
+
+```mermaid
+flowchart LR
+    subgraph gitrepo["Repositório big-harness (Git)"]
+        G_SK["skills/"]
+        G_PL["plugins/harness-orchestrator/"]
+        G_SC["scripts/"]
+        G_HK[".agents/hooks.json"]
+    end
+
+    subgraph runtime["Ambiente Instalado (~/.gemini/config/)"]
+        R_SK["skills/ (17 globais)"]
+        R_PL["plugins/harness-orchestrator/ (v1.4.1)"]
+        R_CLI["~/.gemini/antigravity/scratch/agent-monitor-cli.mjs"]
+    end
+
+    subgraph localdata["Dados Locais Privados (Fora do Git)"]
+        L_BR["~/.gemini/antigravity/brain/"]
+        L_VM["~/.gemini/antigravity/scratch/harness_memory/"]
+        L_RP["~/.gemini/antigravity/scratch/harness_reports/"]
+    end
+
+    REMOTE["GitHub (origin/main)"]
+
+    G_SK -->|"install.ps1 / install.sh"| R_SK
+    G_PL -->|"install.ps1 / install.sh"| R_PL
+    G_SC -->|"install.ps1 / install.sh"| R_CLI
+    R_SK -.->|"sync-from-local"| G_SK
+    R_PL -.->|"sync-from-local"| G_PL
+    G_HK -->|"valida antes do commit"| REMOTE
+
+    R_PL -->|"grava traces e lê sessões"| L_BR
+    R_PL <-->|"scaffold, busca e leitura"| L_VM
+    R_CLI -->|"exporta relatórios"| L_RP
+    R_CLI -.->|"backfill e leitura"| L_VM
+```
 
 ---
 
