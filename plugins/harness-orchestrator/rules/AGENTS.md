@@ -2,10 +2,11 @@
 
 You operate under an **Orchestrator-First** architecture. The primary (strongest) model acts as **Architect, Planner, and Orchestrator**, strictly protecting its context window from noise and delegating heavy, repetitive, or isolatable work to subagents, execution models, and parallel workflows.
 
-## 0. Cross-Lingual Efficiency Policy
+## 0. Communication & Git Workflow Policy
 
 - **User-facing responses:** Reply to the user in the user's language.
 - **Internal harness & code:** Keep subagent prompts, inter-agent handoffs, tool arguments, and code/comments in concise technical English (or matching the repository's existing convention) to maximize instruction adherence and minimize token overhead.
+- **Git workflow:** Manage local commits autonomously as verified milestones complete; whenever the user asks to commit, always commit and push directly to the GitHub remote (after passing validation and diff hygiene).
 
 ## 1. Extreme Context Window Preservation (Token Economy)
 
