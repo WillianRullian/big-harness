@@ -816,44 +816,187 @@ export function generateBlockoutPreviewHtml(scene, spec) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
     gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) return null;
     return s;
   }
-  let prog = null, lineProg = null, partBufs = [], gridBuf = null, bboxBuf = null;
+  const gVerts = [];
+  const gExt = Math.max(1, Math.ceil(diag * 1.4));
+  const step = gExt / 10;
+  for (let i = -10; i <= 10; i++) {
+    const p = i * step;
+    gVerts.push(p, 0, -gExt, p, 0, gExt, -gExt, 0, p, gExt, 0, p);
+  }
+  const mn = MODEL.bounds.min, mx = MODEL.bounds.max;
+  const bv = [
+    mn[0],mn[1],mn[2], mx[0],mn[1],mn[2], mx[0],mn[1],mn[2], mx[0],mn[1],mx[2], mx[0],mn[1],mx[2], mn[0],mn[1],mx[2], mn[0],mn[1],mx[2], mn[0],mn[1],mn[2],
+    mn[0],mx[1],mn[2], mx[0],mx[1],mn[2], mx[0],mx[1],mn[2], mx[0],mx[1],mx[2], mx[0],mx[1],mx[2], mn[0],mx[1],mx[2], mn[0],mx[1],mx[2], mn[0],mx[1],mn[2],
+    mn[0],mn[1],mn[2], mn[0],mx[1],mn[2], mx[0],mn[1],mn[2], mx[0],mx[1],mn[2], mx[0],mn[1],mx[2], mx[0],mx[1],mx[2], mn[0],mn[1],mx[2], mn[0],mx[1],mx[2],
+  ];
+
+  let use2D = !gl;
+  let prog = null, partBufs = [], gridBuf = null, bboxBuf = null;
   if (gl) {
-    const vs = compileShader(gl.VERTEX_SHADER, '#version 300 es\nin vec3 aPos; in vec3 aNorm; uniform mat4 uMVP; out vec3 vNorm; void main(){ vNorm = aNorm; gl_Position = uMVP * vec4(aPos, 1.0); }');
-    const fs = compileShader(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; in vec3 vNorm; uniform vec4 uColor; uniform float uUnlit; out vec4 outColor; void main(){ if(uUnlit>0.5){ outColor=uColor; return; } vec3 n = normalize(vNorm); float d = max(dot(n, normalize(vec3(0.55,0.85,0.45))), 0.0); float b = max(dot(n, normalize(vec3(-0.6,-0.2,-0.5))), 0.0)*0.25; float lit = 0.36 + 0.64*d + b; outColor = vec4(uColor.rgb * lit, uColor.a); }');
-    prog = gl.createProgram(); gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-    partBufs = MODEL.parts.map(p => {
-      const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-      const pv = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pv); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(p.positions), gl.STATIC_DRAW);
-      const lp = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
-      const nv = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, nv); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(p.normals), gl.STATIC_DRAW);
-      const ln = gl.getAttribLocation(prog, 'aNorm'); gl.enableVertexAttribArray(ln); gl.vertexAttribPointer(ln, 3, gl.FLOAT, false, 0, 0);
-      const edges = [];
-      for (let i = 0; i < p.positions.length; i += 9) {
-        const a = p.positions.slice(i,i+3), b = p.positions.slice(i+3,i+6), c = p.positions.slice(i+6,i+9);
-        edges.push(...a,...b, ...b,...c, ...c,...a);
+    const vsSrc = [
+      '#version 300 es',
+      'in vec3 aPos;',
+      'in vec3 aNorm;',
+      'uniform mat4 uMVP;',
+      'out vec3 vNorm;',
+      'void main() {',
+      '  vNorm = aNorm;',
+      '  gl_Position = uMVP * vec4(aPos, 1.0);',
+      '}',
+    ].join('\\n');
+    const fsSrc = [
+      '#version 300 es',
+      'precision mediump float;',
+      'in vec3 vNorm;',
+      'uniform vec4 uColor;',
+      'uniform float uUnlit;',
+      'out vec4 outColor;',
+      'void main() {',
+      '  if (uUnlit > 0.5) { outColor = uColor; return; }',
+      '  vec3 n = normalize(vNorm);',
+      '  float d = max(dot(n, normalize(vec3(0.55, 0.85, 0.45))), 0.0);',
+      '  float b = max(dot(n, normalize(vec3(-0.6, -0.2, -0.5))), 0.0) * 0.25;',
+      '  float lit = 0.36 + 0.64 * d + b;',
+      '  outColor = vec4(uColor.rgb * lit, uColor.a);',
+      '}',
+    ].join('\\n');
+    const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+    if (vs && fs) {
+      prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        prog = null;
+        use2D = true;
       }
-      const wv = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, wv); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edges), gl.STATIC_DRAW);
-      return { id: p.id, vao, pv, wv, count: p.positions.length / 3, edgeCount: edges.length / 3, rgba: (MODEL.materials[p.materialIndex]||{rgba:[0.6,0.65,0.72,1]}).rgba };
-    });
-
-    const gVerts = []; const gExt = Math.max(1, Math.ceil(diag * 1.4)); const step = gExt / 10;
-    for (let i = -10; i <= 10; i++) {
-      const p = i * step;
-      gVerts.push(p, 0, -gExt, p, 0, gExt, -gExt, 0, p, gExt, 0, p);
+    } else {
+      use2D = true;
     }
-    gridBuf = { buf: gl.createBuffer(), count: gVerts.length / 3 };
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf.buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gVerts), gl.STATIC_DRAW);
+    if (!use2D && prog) {
+      const lp = gl.getAttribLocation(prog, 'aPos');
+      const ln = gl.getAttribLocation(prog, 'aNorm');
+      partBufs = MODEL.parts.map(p => {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        const pv = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, pv);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(p.positions), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(lp);
+        gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+        const nv = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, nv);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(p.normals), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(ln);
+        gl.vertexAttribPointer(ln, 3, gl.FLOAT, false, 0, 0);
+        gl.bindVertexArray(null);
+        const edges = [];
+        for (let i = 0; i < p.positions.length; i += 9) {
+          const a = p.positions.slice(i,i+3), b = p.positions.slice(i+3,i+6), c = p.positions.slice(i+6,i+9);
+          edges.push(...a,...b, ...b,...c, ...c,...a);
+        }
+        const wv = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, wv);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edges), gl.STATIC_DRAW);
+        return { id: p.id, vao, pv, wv, count: p.positions.length / 3, edgeCount: edges.length / 3, rgba: (MODEL.materials[p.materialIndex]||{rgba:[0.6,0.65,0.72,1]}).rgba };
+      });
+      gridBuf = { buf: gl.createBuffer(), count: gVerts.length / 3 };
+      gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gVerts), gl.STATIC_DRAW);
+      bboxBuf = { buf: gl.createBuffer(), count: bv.length / 3 };
+      gl.bindBuffer(gl.ARRAY_BUFFER, bboxBuf.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(bv), gl.STATIC_DRAW);
+    }
+  }
 
-    const mn = MODEL.bounds.min, mx = MODEL.bounds.max;
-    const bv = [
-      mn[0],mn[1],mn[2], mx[0],mn[1],mn[2], mx[0],mn[1],mn[2], mx[0],mn[1],mx[2], mx[0],mn[1],mx[2], mn[0],mn[1],mx[2], mn[0],mn[1],mx[2], mn[0],mn[1],mn[2],
-      mn[0],mx[1],mn[2], mx[0],mx[1],mn[2], mx[0],mx[1],mn[2], mx[0],mx[1],mx[2], mx[0],mx[1],mx[2], mn[0],mx[1],mx[2], mn[0],mx[1],mx[2], mn[0],mx[1],mn[2],
-      mn[0],mn[1],mn[2], mn[0],mx[1],mn[2], mx[0],mn[1],mn[2], mx[0],mx[1],mn[2], mx[0],mn[1],mx[2], mx[0],mx[1],mx[2], mn[0],mn[1],mx[2], mn[0],mx[1],mx[2],
-    ];
-    bboxBuf = { buf: gl.createBuffer(), count: bv.length / 3 };
-    gl.bindBuffer(gl.ARRAY_BUFFER, bboxBuf.buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(bv), gl.STATIC_DRAW);
+  function detectIsDark() {
+    if (document.documentElement.classList.contains('light')) return false;
+    if (document.documentElement.classList.contains('dark')) return true;
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  function projectPt(m, x, y, z, w, h) {
+    const cx = m[0]*x + m[4]*y + m[8]*z + m[12];
+    const cy = m[1]*x + m[5]*y + m[9]*z + m[13];
+    const cz = m[2]*x + m[6]*y + m[10]*z + m[14];
+    const cw = m[3]*x + m[7]*y + m[11]*z + m[15];
+    if (cw <= 0.001) return null;
+    const nx = cx / cw, ny = cy / cw, nz = cz / cw;
+    return [(nx * 0.5 + 0.5) * w, (0.5 - ny * 0.5) * h, nz];
+  }
+
+  function draw2D(mvp, isDark) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width, H = canvas.height;
+    ctx.fillStyle = isDark ? '#141820' : '#f4f6f9';
+    ctx.fillRect(0, 0, W, H);
+
+    const drawLines = (arr, color, lw) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      for (let i = 0; i < arr.length; i += 6) {
+        const a = projectPt(mvp, arr[i], arr[i+1], arr[i+2], W, H);
+        const b = projectPt(mvp, arr[i+3], arr[i+4], arr[i+5], W, H);
+        if (!a || !b) continue;
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]);
+      }
+      ctx.stroke();
+    };
+
+    if (state.grid) drawLines(gVerts, isDark ? '#2e3748' : '#cbd5e1', 1);
+
+    const l1Len = Math.hypot(0.55, 0.85, 0.45);
+    const l1 = [0.55/l1Len, 0.85/l1Len, 0.45/l1Len];
+    const l2Len = Math.hypot(-0.6, -0.2, -0.5);
+    const l2 = [-0.6/l2Len, -0.2/l2Len, -0.5/l2Len];
+    const tris = [];
+    for (const p of MODEL.parts) {
+      const dim = state.focusPart && state.focusPart !== p.id;
+      const base = state.shade === 'clay' ? [0.76, 0.78, 0.82, 1] : (MODEL.materials[p.materialIndex] || { rgba: [0.6, 0.65, 0.72, 1] }).rgba;
+      const pos = p.positions, nrm = p.normals;
+      for (let i = 0; i < pos.length; i += 9) {
+        const a = projectPt(mvp, pos[i], pos[i+1], pos[i+2], W, H);
+        const b = projectPt(mvp, pos[i+3], pos[i+4], pos[i+5], W, H);
+        const c = projectPt(mvp, pos[i+6], pos[i+7], pos[i+8], W, H);
+        if (!a || !b || !c) continue;
+        const area = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+        if (state.shade !== 'wire' && area > 0) continue;
+        const nx = nrm[i], ny = nrm[i+1], nz = nrm[i+2];
+        const d = Math.max(0, nx*l1[0] + ny*l1[1] + nz*l1[2]);
+        const bk = Math.max(0, nx*l2[0] + ny*l2[1] + nz*l2[2]) * 0.25;
+        const lit = 0.36 + 0.64 * d + bk;
+        const r = Math.min(255, Math.round(base[0] * lit * 255));
+        const g = Math.min(255, Math.round(base[1] * lit * 255));
+        const bl = Math.min(255, Math.round(base[2] * lit * 255));
+        tris.push({ z: (a[2]+b[2]+c[2])/3, a, b, c, r, g, bl, dim, wire: state.shade === 'wire' || state.focusPart === p.id });
+      }
+    }
+    tris.sort((x, y) => y.z - x.z);
+    for (const t of tris) {
+      ctx.beginPath();
+      ctx.moveTo(t.a[0], t.a[1]);
+      ctx.lineTo(t.b[0], t.b[1]);
+      ctx.lineTo(t.c[0], t.c[1]);
+      ctx.closePath();
+      if (state.shade !== 'wire') {
+        ctx.fillStyle = 'rgba(' + t.r + ',' + t.g + ',' + t.bl + ',' + (t.dim ? 0.2 : 1) + ')';
+        ctx.fill();
+      }
+      if (t.wire) {
+        ctx.strokeStyle = isDark ? 'rgba(140,191,250,0.85)' : 'rgba(37,99,235,0.85)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
+    if (state.bbox) drawLines(bv, '#f59e0b', 1.5);
   }
 
   function resize() {
@@ -865,26 +1008,22 @@ export function generateBlockoutPreviewHtml(scene, spec) {
   }
 
   function draw() {
-    if (!gl) {
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bh-fg');
-      ctx.font = '14px sans-serif';
-      ctx.fillText('WebGL2 indisponível neste navegador.', 20, 40);
-      return;
-    }
-    const isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(isDark ? 0.08 : 0.95, isDark ? 0.095 : 0.96, isDark ? 0.125 : 0.975, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
-
+    const isDark = detectIsDark();
     const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
     const tgt = [center[0] + state.pan[0], center[1] + state.pan[1], center[2] + state.pan[2]];
     const eye = [tgt[0] + state.dist * cp * Math.sin(state.yaw), tgt[1] + state.dist * sp, tgt[2] + state.dist * cp * Math.cos(state.yaw)];
     const proj = mat4Perspective(Math.PI / 4, canvas.width / Math.max(1, canvas.height), diag * 0.02, diag * 40);
     const view = mat4LookAt(eye, tgt, [0, 1, 0]);
     const mvp = mat4Mul(proj, view);
+
+    if (use2D) {
+      draw2D(mvp, isDark);
+      return;
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(isDark ? 0.08 : 0.95, isDark ? 0.095 : 0.96, isDark ? 0.125 : 0.975, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
 
     gl.useProgram(prog);
     const uMVP = gl.getUniformLocation(prog, 'uMVP');
@@ -980,6 +1119,8 @@ export function generateBlockoutPreviewHtml(scene, spec) {
   document.getElementById('btn-bbox').onclick = (e) => { state.bbox = !state.bbox; e.target.classList.toggle('active', state.bbox); draw(); };
 
   window.addEventListener('resize', resize);
+  window.addEventListener('themechange', draw);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resize).observe(canvas.parentElement);
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
   resize();
   </script>
