@@ -8,7 +8,7 @@ Use **Y-up, right-handed coordinates** (glTF / Three.js standard). Default units
 | :--- | :--- | :--- | :--- |
 | `meta` | object | yes | `{ name, units, targetSize?: [x, y, z], groundToZero?: boolean }` |
 | `budget` | object | no | `{ blockoutMaxTris?: 2500, detailMaxTris?: 150000 }` |
-| `materials` | map | yes | Map of `matId -> { color: "#rrggbb", roughness?: 0..1, metalness?: 0..1 }` |
+| `materials` | map | yes | Map of `matId -> { color: "#rrggbb", roughness?: 0..1, metalness?: 0..1, finish?: "matte\|satin\|rubber\|solar\|emissive\|glass\|brushed" }` |
 | `parts` | array | yes | Ordered list of named solid parts |
 
 ## Part Fields

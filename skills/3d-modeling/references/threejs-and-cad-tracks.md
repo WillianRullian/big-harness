@@ -4,19 +4,20 @@ Choose the track that matches the asset's purpose after the user approves the Ph
 
 ## Track A — Web / Real-Time / Props (Three.js, MIT)
 - **Coordinate System:** Y-up, meters, right-handed.
-- **Stack:** `three` + `three-bvh-csg` (fast BVH boolean cuts/unions) + optional `gltf-transform` (`weld`, `dedup`, `simplify`, `draco`).
-- **Bootstrap:** Run `node ./scripts/scaffold-threejs-studio.mjs --out ./build/studio --model ./build/blockout/blockout.glb --spec ./model-spec.json`.
-- **Outputs:** `.glb` (primary web delivery with PBR metallic-roughness), `.stl` (quick slicing preview), and 6-view PNG **Contact Sheet**.
+- **Zero-CDN Interactive PBR Render:** Run `node ./scripts/render-pbr-viewer.mjs ./model-spec-final.json --out ./build/final/preview-pbr.html --mode detail` for instant Cook-Torrance GGX PBR, procedural micro-materials, automatic contact shadows, lighting presets, turntable, and PNG snapshot—usable offline directly in Antigravity artifacts.
+- **Full Three.js Studio:** Run `node ./scripts/scaffold-threejs-studio.mjs --out ./build/studio --model ./build/blockout/blockout.glb --spec ./model-spec.json` (`three` + `three-bvh-csg` + `GLTFExporter`/`STLExporter` + 6-view PNG Contact Sheet).
 - **Best Practice:** After CSG operations, run `mergeVertices(geometry, 1e-4)` and `computeVertexNormals()` before exporting.
 
 ## Track B — Mechanical CAD / 3D Printing (Python, Free/OSS)
+- **Bootstrap:** Run `node ./scripts/scaffold-cad-blender.mjs --out ./build/cad --track build123d` (or `--track manifold`, or `--track all`).
 - **`build123d` (Apache-2.0, OCCT B-Rep):** Best for enclosures, brackets, exact fillets/chamfers, threads, and industrial `.step` + `.stl`/`.3mf` export.
 - **`manifold3d` + `trimesh` (Apache-2.0):** Best for blazing-fast procedural mesh booleans guaranteed mathematically watertight/manifold.
 - **Axis Conversion:** CAD tools typically default to **Z-up**; rotate `-90°` around X when exporting `.glb` for web/Three.js (Y-up).
 - **Mandatory Sensor:** Always run `audit-mesh.mjs --require-watertight` on `.stl`/`.glb` before slicing.
 
 ## Track C — Organic / Photorealistic / SubD (Blender Headless, GPL)
-- Run without UI: `blender --background --python build_asset.py`.
+- **Bootstrap:** Run `node ./scripts/scaffold-cad-blender.mjs --out ./build/blender --track blender --spec ./model-spec-final.json`.
+- Run without UI: `blender --background --python build_blender.py`.
 - Use procedural modifiers (`SUBSURF`, `BEVEL`, `SOLIDIFY`, `MIRROR`) for non-destructive high-poly generation.
 - Bake or export clean PBR materials to `.glb` (`export_format='GLB'`, `export_yup=True`).
 - Keep `.blend` source alongside exported `.glb` and turntable renders.
