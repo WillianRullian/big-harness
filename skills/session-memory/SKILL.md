@@ -28,7 +28,9 @@ At the start of a recurring project or continuation chat:
 
 ## When to Save Memory
 
-Save a compact session note:
+The `Stop` telemetry hook automatically scaffolds a draft note (with inferred `task_type` and metrics, never overwriting existing notes) for root sessions with `>= 5` invocations. To backfill older chats without notes, run `node "<repo>/scripts/analyze-traces.mjs" --backfill-memory`.
+
+Update or save a compact semantic session note:
 - Before running `/compact` or closing a milestone on a long session.
 - Whenever a workflow choice was **intentional** (e.g., docs-only without build tests, iterative media/UI refinement, broad exploratory research) so Agent Monitor suppresses false positives transparently.
 
