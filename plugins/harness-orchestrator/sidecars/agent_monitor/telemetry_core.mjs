@@ -80,6 +80,67 @@ export function formatSanitizedShortPath(rawPath) {
   return file;
 }
 
+const IGNORED_PROJECT_SLUGS = new Set([
+  'users', 'home', 'program-files', 'windows', 'system32', 'appdata', 'temp', 'tmp',
+  'node-modules', 'src', 'docs', 'scripts', 'skills', 'plugins', 'brain', 'scratch',
+  'harness-memory', 'harness-reports', 'telemetry-state', 'agent-monitor-cli',
+  'gemini', 'config', 'references', 'assets', 'templates', 'reports', 'sessions', 'projects',
+]);
+
+export function slugifyProjectName(raw) {
+  const clean = String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\.git$/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+  if (!clean || clean.length < 2) return '';
+  let osUser = '';
+  try {
+    osUser = String(userInfo().username || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  } catch {
+    osUser = '';
+  }
+  if (IGNORED_PROJECT_SLUGS.has(clean) || (osUser && clean === osUser)) return '';
+  return clean;
+}
+
+export function extractProjectCandidateFromText(text, options = {}) {
+  const raw = String(text || '');
+  if (!raw) return '';
+
+  const ghMatch = raw.match(/github\.com\/[A-Za-z0-9_.-]+\/([A-Za-z0-9_.-]+)/i);
+  if (ghMatch) {
+    const slug = slugifyProjectName(ghMatch[1]);
+    if (slug) return slug;
+  }
+
+  if (options.userPromptOnly) return '';
+
+  const norm = raw.replace(/\\/g, '/');
+  if (norm.includes('/.gemini/config/') || norm.includes('/brain/') || /\/SKILL\.md$/i.test(norm)) {
+    return '';
+  }
+  if (/\.hyperframes-studio/i.test(norm)) {
+    return 'hyperframes-studio';
+  }
+
+  const containerMatch = norm.match(
+    /(?:^|\/)(?:projetos|pojetos(?:\s+pc)?|projects|repos|workspaces?|scratch|downloads)\/([^/"':\n?#]+)/i
+  );
+  if (containerMatch) {
+    const candidate = containerMatch[1].trim();
+    if (!candidate.startsWith('.') && !/\.[a-z0-9]{1,5}$/i.test(candidate)) {
+      const slug = slugifyProjectName(candidate);
+      if (slug) return slug;
+    }
+  }
+  return '';
+}
+
 export function findAppDataDir() {
   const dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
   if (dataDir) {
@@ -541,6 +602,7 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
 
   const skillsRead = {};
   const toolCounts = {};
+  const projectVotes = {};
   let currentTurnEdits = {};
   const maxEditsInSingleUserTurn = {};
   const errorTurnEdits = {};
@@ -562,6 +624,10 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
       currentPhase = 'Planner';
       currentTurnEdits = {};
       turnHadError = false;
+      const ghSlug = extractProjectCandidateFromText(step.content, { userPromptOnly: true });
+      if (ghSlug) {
+        projectVotes[ghSlug] = (projectVotes[ghSlug] || 0) + 5;
+      }
       if (pendingEditsCount > 0) {
         unverifiedEdits += pendingEditsCount;
         pendingEditsCount = 0;
@@ -711,15 +777,21 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
         if (skillMatch) {
           const sk = skillMatch[1];
           skillsRead[sk] = (skillsRead[sk] || 0) + 1;
-        } else if (readPath && !isMediaReadPath(readPath)) {
-          directReadFiles += 1;
-          directReadsInCurrentEpoch += 1;
-          if (directReadsInCurrentEpoch > maxDirectReadsInEpoch) {
-            maxDirectReadsInEpoch = directReadsInCurrentEpoch;
+        } else if (readPath) {
+          const pSlug = extractProjectCandidateFromText(readPath);
+          if (pSlug) projectVotes[pSlug] = (projectVotes[pSlug] || 0) + 1;
+          if (!isMediaReadPath(readPath)) {
+            directReadFiles += 1;
+            directReadsInCurrentEpoch += 1;
+            if (directReadsInCurrentEpoch > maxDirectReadsInEpoch) {
+              maxDirectReadsInEpoch = directReadsInCurrentEpoch;
+            }
           }
         }
       } else if (tcName === 'edit_file' || tcName === 'write_file') {
         const rawTarget = unquote(args.Path || args.TargetFile || '');
+        const pSlug = extractProjectCandidateFromText(rawTarget);
+        if (pSlug) projectVotes[pSlug] = (projectVotes[pSlug] || 0) + 2;
         if (isVerifiableEditPath(rawTarget)) {
           totalEdits += 1;
           pendingEditsCount += 1;
@@ -960,6 +1032,7 @@ export function analyzeTranscript(transcriptPath, hookConvState = null, roster =
       toolErrors,
       directReadFiles,
       maxDirectReadsInEpoch,
+      inferredProject: (Object.entries(projectVotes).sort((a, b) => b[1] - a[1])[0] || [''])[0],
       editsByFile: maxEditsInSingleUserTurn,
       errorTurnEdits,
       editCycles: {
@@ -1276,6 +1349,7 @@ function buildRootConversation(rootId, parsedById, hookState, roster, appDataDir
     toolErrors,
     directReadFiles,
     maxDirectReadsInEpoch,
+    inferredProject: String(rootParsed.diagnostics?.inferredProject || ''),
     editsByFile,
     errorTurnEdits,
     editCycles: {

@@ -966,7 +966,7 @@ test('memory-vault initializes free-plan Obsidian config and report_engine suppr
     const exported = exportHarnessReport(report, { appDataDir, memoryDir, nowMs, markdown: md });
     assert.equal(existsSync(exported.vaultReportPath), true);
     const vaultReportContent = readFileSync(exported.vaultReportPath, 'utf-8');
-    assert.match(vaultReportContent, /\[\[sessions\/2026-12-21-88888888\]\]/);
+    assert.match(vaultReportContent, /\[\[sessions\/2026-12-21-demo-app-88888888\]\]/);
 
     const existingScaffold = scaffoldSessionMemoryNote(convId, { appDataDir, configDir, memoryDir, nowMs });
     assert.equal(existingScaffold.ok, true);
@@ -1009,7 +1009,7 @@ test('backfillSessionMemoryNotes infers task types, preserves existing notes, an
 
     writeJsonl(tp(docsConv), [
       { step_index: 1, type: 'USER_INPUT', created_at: '2026-12-22T10:00:00.000Z', content: 'write docs' },
-      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T10:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100, tool_calls: [{ name: 'write_file', args: { Path: join('docs', 'guide.md') } }] },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T10:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100, tool_calls: [{ name: 'write_file', args: { Path: join('projects', 'demo-alpha', 'docs', 'guide.md') } }] },
       { step_index: 3, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T10:00:05.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1200, output_tokens: 100, tool_calls: [] },
     ]);
 
@@ -1034,6 +1034,9 @@ test('backfillSessionMemoryNotes infers task types, preserves existing notes, an
     const docsCreated = bf.created.find((c) => c.shortId === docsConv.slice(0, 8));
     const creativeCreated = bf.created.find((c) => c.shortId === creativeConv.slice(0, 8));
     assert.equal(docsCreated.taskType, 'docs');
+    assert.equal(docsCreated.project, 'demo-alpha');
+    assert.match(docsCreated.filename, /demo-alpha/);
+    assert.equal(existsSync(join(memoryDir, 'projects', 'demo-alpha.md')), true);
     assert.equal(creativeCreated.taskType, 'creative-media');
     assert.match(readFileSync(preserved.notePath, 'utf-8'), /USER_CUSTOM_CONTENT_PRESERVED/);
 

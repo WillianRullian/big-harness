@@ -147,6 +147,8 @@ function inferTaskType(detail) {
 }
 
 function inferProjectSlug(detail) {
+  const inferred = String(detail.diagnostics?.inferredProject || '').trim();
+  if (inferred) return inferred;
   const editedFiles = Object.keys(detail.diagnostics?.editsByFile || {});
   if (editedFiles.some((f) => BIG_HARNESS_FILE_RE.test(f))) {
     return 'big-harness';
@@ -156,7 +158,9 @@ function inferProjectSlug(detail) {
 
 function writeScaffoldedNote(detail, memoryDir, options = {}) {
   const sessionsDir = join(memoryDir, 'sessions');
+  const projectsDir = join(memoryDir, 'projects');
   mkdirSync(sessionsDir, { recursive: true });
+  mkdirSync(projectsDir, { recursive: true });
 
   const shortId = detail.conversationId.slice(0, 8);
   const { byId } = readSessionMemories(memoryDir);
@@ -176,18 +180,20 @@ function writeScaffoldedNote(detail, memoryDir, options = {}) {
   const valid = Number.isNaN(d.getTime()) ? new Date() : d;
   const pad = (n) => String(n).padStart(2, '0');
   const dateStr = `${valid.getFullYear()}-${pad(valid.getMonth() + 1)}-${pad(valid.getDate())}`;
-  const filename = `${dateStr}-${shortId}.md`;
-  const notePath = join(sessionsDir, filename);
   const t = detail.totals || {};
   const skillsList = Object.keys(detail.diagnostics?.skillsRead || {});
   const taskType = inferTaskType(detail);
   const project = inferProjectSlug(detail);
+  const stem = `${dateStr}-${project}-${shortId}`;
+  const filename = `${stem}.md`;
+  const notePath = join(sessionsDir, filename);
 
   const lines = [
     '---',
     'type: session-memory',
     `session_id: ${JSON.stringify(detail.conversationId)}`,
     `short_id: ${JSON.stringify(shortId)}`,
+    `aliases: [${JSON.stringify(`${project} (${shortId})`)}]`,
     `date: ${dateStr}`,
     `project: ${JSON.stringify(project)}`,
     `task_type: ${taskType}`,
@@ -198,7 +204,7 @@ function writeScaffoldedNote(detail, memoryDir, options = {}) {
     'tags: [session-memory, auto-scaffold]',
     '---',
     '',
-    `# Sessão \`${shortId}\``,
+    `# Sessão ${project} (\`${shortId}\`)`,
     '',
     `- **Projeto:** [[projects/${project}]]`,
     `- **Modelo:** ${detail.selectedModel} | **Subagentes:** ${detail.subagentCount || 0} | **Tokens:** ${fmtNum(t.totalTokens)}`,
@@ -218,11 +224,40 @@ function writeScaffoldedNote(detail, memoryDir, options = {}) {
   ];
 
   writeFileSync(notePath, lines.join('\n'), 'utf-8');
+
+  const projectPath = join(projectsDir, `${project}.md`);
+  const sessionLink = `[[sessions/${stem}]]`;
+  if (!existsSync(projectPath)) {
+    const projLines = [
+      '---',
+      'type: project-memory',
+      `project: ${JSON.stringify(project)}`,
+      `tags: [project-memory, ${JSON.stringify(`project/${project}`)}]`,
+      '---',
+      '',
+      `# Projeto: ${project}`,
+      '',
+      '## Sessões',
+      `- ${sessionLink}`,
+      '',
+      '## Links',
+      '- [[00-Home]]',
+      '',
+    ];
+    writeFileSync(projectPath, projLines.join('\n'), 'utf-8');
+  } else {
+    const existingProj = readFileSync(projectPath, 'utf-8');
+    if (!existingProj.includes(sessionLink)) {
+      writeFileSync(projectPath, `${existingProj.trimEnd()}\n- ${sessionLink}\n`, 'utf-8');
+    }
+  }
+
   return {
     ok: true,
     alreadyExists: false,
     filename,
     notePath,
+    projectPath,
     memoryDir,
     taskType,
     project,
