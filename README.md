@@ -1,6 +1,6 @@
 # big-harness
 
-Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **18 skills curadas e 100% offline**, **7 subagentes especialistas**, **hooks de telemetria**, analisador de traces, **cofre local gratuito compatível com Obsidian** e painel ao vivo **Agent & Token Monitor**.
+Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **19 skills curadas e 100% offline**, **7 subagentes especialistas**, **hooks de telemetria**, analisador de traces, **cofre local gratuito compatível com Obsidian** e painel ao vivo **Agent & Token Monitor**.
 
 ---
 
@@ -20,10 +20,10 @@ flowchart TB
     RULE["Regra Always-On: rules/AGENTS.md"]
     ORCH["Orquestrador (Planner + Executor)"]
 
-    subgraph knowledge["Conhecimento Sob Demanda (18 Skills Offline)"]
+    subgraph knowledge["Conhecimento Sob Demanda (19 Skills Offline)"]
         SK_CORE["Core Engenharia (4)"]
         SK_LLM["LLM e Agentes (3)"]
-        SK_UI["UI/UX e Web (3)"]
+        SK_UI["UI/UX, Web e 3D (4)"]
         SK_OPS["Docs, Dados e Ops (8)"]
     end
 
@@ -81,7 +81,7 @@ flowchart LR
     end
 
     subgraph runtime["Ambiente Instalado (~/.gemini/config/)"]
-        R_SK["skills/ (17 globais)"]
+        R_SK["skills/ (18 globais)"]
         R_PL["plugins/harness-orchestrator/ (v1.4.1)"]
         R_CLI["~/.gemini/antigravity/scratch/agent-monitor-cli.mjs"]
     end
@@ -109,7 +109,7 @@ flowchart LR
 
 ---
 
-## Catálogo de Skills (18 Skills)
+## Catálogo de Skills (19 Skills)
 
 ### 1. Core de Engenharia de Software
 | Skill | Descrição | Arquivo |
@@ -126,12 +126,13 @@ flowchart LR
 | **`llm-eval-and-rag`** | Contratos por schema, RAG híbrido com reranking e harnesses de avaliação (evals). | [SKILL.md](./skills/llm-eval-and-rag/SKILL.md) |
 | **`orchestrator-playbook`** | Playbook de delegação econômica, `run_workflow` paralelo com schemas JSON e `swarm`. | [SKILL.md](./plugins/harness-orchestrator/skills/orchestrator-playbook/SKILL.md) |
 
-### 3. Full-Stack, UI/UX & Web Testing
+### 3. Full-Stack, UI/UX, 3D & Web Testing
 | Skill | Descrição | Arquivo |
 | :--- | :--- | :--- |
-| **`frontend-design`** | Direção visual intencional, disciplina anti-slop, `DESIGN.md`, tipografia e motion *compositor-only*. | [SKILL.md](./skills/frontend-design/SKILL.md) |
-| **`web-design-guidelines`** | HTML semântico, acessibilidade (a11y/ARIA/foco), performance de renderização e SEO técnico. | [SKILL.md](./skills/web-design-guidelines/SKILL.md) |
+| **`frontend-design`** | Direção visual intencional, disciplina anti-slop, tokens semânticos **W3C DTCG**, `DESIGN.md`, motion *compositor-only* e sensor WCAG/contraste [`audit-design-tokens.mjs`](./skills/frontend-design/scripts/audit-design-tokens.mjs). | [SKILL.md](./skills/frontend-design/SKILL.md) |
+| **`web-design-guidelines`** | HTML semântico, acessibilidade (WCAG 2.2 AA / ARIA / foco / alvos), CLS, performance e SEO técnico. | [SKILL.md](./skills/web-design-guidelines/SKILL.md) |
 | **`webapp-testing`** | Validação ponta a ponta em navegador real (console, rede, fluxos e layout). | [SKILL.md](./skills/webapp-testing/SKILL.md) |
+| **`3d-modeling`** | Pipeline 3D em 2 fases: blockout low-poly paramétrico ([`compile-blockout.mjs`](./skills/3d-modeling/scripts/compile-blockout.mjs) com preview WebGL2 offline), portão de aprovação, sensor [`audit-mesh.mjs`](./skills/3d-modeling/scripts/audit-mesh.mjs) e estúdio Three.js local ([`scaffold-threejs-studio.mjs`](./skills/3d-modeling/scripts/scaffold-threejs-studio.mjs)). | [SKILL.md](./skills/3d-modeling/SKILL.md) |
 
 ### 4. Ferramentas, Documentação & Meta-Skills
 | Skill | Descrição | Arquivo |
@@ -173,7 +174,7 @@ Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/R
 ## Como Instalar em Outras Máquinas
 
 ### Opção A — Ambiente Completo no Antigravity (Windows PowerShell)
-Instala as **17 skills globais** (+ `orchestrator-playbook` no plugin = **18 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor** + inicializa o **cofre local gratuito do Obsidian** em `~/.gemini/antigravity/scratch/harness_memory`:
+Instala as **18 skills globais** (+ `orchestrator-playbook` no plugin = **19 skills** no total) + o plugin **`harness-orchestrator`** + o **CLI do Agent Monitor** + inicializa o **cofre local gratuito do Obsidian** em `~/.gemini/antigravity/scratch/harness_memory`:
 
 ```powershell
 git clone https://github.com/WillianRullian/big-harness.git
