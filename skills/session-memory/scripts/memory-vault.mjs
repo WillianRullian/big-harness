@@ -321,7 +321,8 @@ export function saveSessionNote(params = {}, options = {}) {
   const decisions = toList(params.decisions);
   const summary = String(params.summary || 'Sessão registrada via CLI `session-memory`.').trim();
 
-  const filename = `${dateStr}-${shortId}.md`;
+  const stem = `${dateStr}-${projectSlug}-${shortId}`;
+  const filename = `${stem}.md`;
   const notePath = join(vaultDir, 'sessions', filename);
   const projectPath = join(vaultDir, 'projects', `${projectSlug}.md`);
 
@@ -331,6 +332,7 @@ export function saveSessionNote(params = {}, options = {}) {
     'type: session-memory',
     `session_id: ${JSON.stringify(rawSessionId || shortId)}`,
     `short_id: ${JSON.stringify(shortId)}`,
+    `aliases: [${JSON.stringify(`${projectSlug} (${shortId})`)}]`,
     `date: ${dateStr}`,
     `project: ${JSON.stringify(projectSlug)}`,
     `task_type: ${taskType}`,
@@ -341,7 +343,7 @@ export function saveSessionNote(params = {}, options = {}) {
     `tags: ${formatYamlArray(tags)}`,
     '---',
     '',
-    `# Sessão \`${shortId}\` — ${projectSlug}`,
+    `# Sessão ${projectSlug} (\`${shortId}\`)`,
     '',
     `- **Projeto:** [[projects/${projectSlug}]]`,
     `- **Data:** ${dateStr} | **Tipo:** \`${taskType}\` | **Resultado:** \`${outcome}\``,
@@ -377,13 +379,13 @@ export function saveSessionNote(params = {}, options = {}) {
       `# Projeto: ${projectSlug}`,
       '',
       '## Sessões Relacionadas',
-      `- [[sessions/${dateStr}-${shortId}]]`,
+      `- [[sessions/${stem}]]`,
       '',
     ];
     writeFileSync(projectPath, projLines.join('\n'), 'utf-8');
   } else {
     const existingProj = readFileSync(projectPath, 'utf-8');
-    const linkToken = `[[sessions/${dateStr}-${shortId}]]`;
+    const linkToken = `[[sessions/${stem}]]`;
     if (!existingProj.includes(linkToken)) {
       writeFileSync(projectPath, `${existingProj.trimEnd()}\n- ${linkToken}\n`, 'utf-8');
     }
