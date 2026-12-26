@@ -12,6 +12,7 @@ const REPORT_ENGINE_PATH = join(
   'report_engine.mjs'
 );
 const {
+  backfillSessionMemoryNotes,
   generateHarnessReport,
   renderHarnessReportMarkdown,
   exportHarnessReport,
@@ -23,9 +24,11 @@ export function analyzeTraces(options = {}) {
 
 function parseCliArgs(argv) {
   let limit = 10;
+  let minTurns = 2;
   let json = false;
   let markdown = false;
   let exportFiles = false;
+  let backfillMemory = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--json') {
@@ -34,16 +37,36 @@ function parseCliArgs(argv) {
       markdown = true;
     } else if (arg === '--export') {
       exportFiles = true;
+    } else if (arg === '--backfill-memory') {
+      backfillMemory = true;
+    } else if (arg === '--min-turns' && argv[i + 1]) {
+      minTurns = Math.max(1, Number(argv[++i]) || 2);
     } else if (arg === '--limit' && argv[i + 1]) {
       limit = Math.max(1, Number(argv[++i]) || 10);
     }
   }
-  return { limit, json, markdown, exportFiles };
+  return { limit, minTurns, json, markdown, exportFiles, backfillMemory };
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isMain) {
-  const { limit, json, markdown, exportFiles } = parseCliArgs(process.argv.slice(2));
+  const { limit, minTurns, json, markdown, exportFiles, backfillMemory } = parseCliArgs(process.argv.slice(2));
+  if (backfillMemory) {
+    const res = backfillSessionMemoryNotes({ minTurns });
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`[OK] Obsidian memory backfill complete (${res.totalRootConversations} root session(s))`);
+      console.log(`  - Vault   : ${res.memoryDir}`);
+      console.log(`  - Created : ${res.created.length}`);
+      for (const c of res.created) {
+        console.log(`    + ${c.filename} (${c.taskType}, ${c.project})`);
+      }
+      console.log(`  - Skipped : ${res.skipped.length}`);
+    }
+    process.exit(0);
+  }
+
   const report = analyzeTraces({ limit });
 
   if (exportFiles) {

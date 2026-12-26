@@ -18,6 +18,7 @@ const VALIDATE_SCRIPT = join(REPO_ROOT, 'scripts', 'validate.mjs');
 const { buildTelemetrySnapshot } = await import(pathToFileURL(CORE_PATH).href);
 const { analyzeTraces } = await import(pathToFileURL(ANALYZER_PATH).href);
 const {
+  backfillSessionMemoryNotes,
   exportHarnessReport,
   generateHarnessReport,
   renderHarnessReportMarkdown,
@@ -970,6 +971,106 @@ test('memory-vault initializes free-plan Obsidian config and report_engine suppr
     const existingScaffold = scaffoldSessionMemoryNote(convId, { appDataDir, configDir, memoryDir, nowMs });
     assert.equal(existingScaffold.ok, true);
     assert.equal(existingScaffold.alreadyExists, true);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('backfillSessionMemoryNotes infers task types, preserves existing notes, and Stop hook auto-scaffolds root sessions only', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-backfill-test-'));
+  const appDataDir = join(tempRoot, 'antigravity');
+  const configDir = join(tempRoot, 'config');
+  const memoryDir = join(appDataDir, 'scratch', 'harness_memory');
+  const stateDir = join(appDataDir, 'scratch', 'telemetry_state');
+
+  const docsConv = '91111111-aaaa-bbbb-cccc-000000000001';
+  const creativeConv = '92222222-aaaa-bbbb-cccc-000000000002';
+  const existingConv = '93333333-aaaa-bbbb-cccc-000000000003';
+  const hookRootConv = '94444444-aaaa-bbbb-cccc-000000000004';
+  const hookSubConv = '95555555-aaaa-bbbb-cccc-000000000005';
+  const tp = (id) => join(appDataDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(configDir, { recursive: true });
+    initMemoryVault({ memoryDir });
+
+    // Pre-existing user note that MUST NEVER be overwritten
+    const preserved = saveSessionNote(
+      {
+        sessionId: existingConv,
+        project: 'custom-proj',
+        taskType: 'refactor',
+        outcome: 'completed',
+        summary: 'USER_CUSTOM_CONTENT_PRESERVED',
+        date: '2026-12-22',
+      },
+      { memoryDir }
+    );
+
+    writeJsonl(tp(docsConv), [
+      { step_index: 1, type: 'USER_INPUT', created_at: '2026-12-22T10:00:00.000Z', content: 'write docs' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T10:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100, tool_calls: [{ name: 'write_file', args: { Path: join('docs', 'guide.md') } }] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T10:00:05.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1200, output_tokens: 100, tool_calls: [] },
+    ]);
+
+    writeJsonl(tp(creativeConv), [
+      { step_index: 1, type: 'USER_INPUT', created_at: '2026-12-23T10:00:00.000Z', content: 'make video' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-23T10:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100, tool_calls: [{ name: 'read_file', args: { Path: join('skills', 'presentation-deck', 'SKILL.md') } }] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', created_at: '2026-12-23T10:00:05.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1200, output_tokens: 100, tool_calls: [] },
+    ]);
+
+    writeJsonl(tp(existingConv), [
+      { step_index: 1, type: 'USER_INPUT', created_at: '2026-12-22T11:00:00.000Z', content: 'refactor' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T11:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100, tool_calls: [] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T11:00:05.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1200, output_tokens: 100, tool_calls: [] },
+    ]);
+
+    // Backfill should create docsConv and creativeConv, skip existingConv without overwriting
+    const bf = backfillSessionMemoryNotes({ appDataDir, configDir, memoryDir, minTurns: 2 });
+    assert.equal(bf.ok, true);
+    assert.equal(bf.created.length, 2);
+    assert.equal(bf.skipped.some((s) => s.shortId === existingConv.slice(0, 8) && s.reason === 'already_exists'), true);
+
+    const docsCreated = bf.created.find((c) => c.shortId === docsConv.slice(0, 8));
+    const creativeCreated = bf.created.find((c) => c.shortId === creativeConv.slice(0, 8));
+    assert.equal(docsCreated.taskType, 'docs');
+    assert.equal(creativeCreated.taskType, 'creative-media');
+    assert.match(readFileSync(preserved.notePath, 'utf-8'), /USER_CUSTOM_CONTENT_PRESERVED/);
+
+    // Hook Stop auto-scaffold: root session (>= 5 invocations, has USER_INPUT) -> creates note
+    writeJsonl(tp(hookRootConv), [
+      { step_index: 1, type: 'USER_INPUT', created_at: '2026-12-24T12:00:00.000Z', content: 'fix bug' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-24T12:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100, tool_calls: [{ name: 'edit_file', args: { Path: join('sidecars', 'agent_monitor', 'report_engine.mjs') } }] },
+    ]);
+    await runHook({
+      conversationId: hookRootConv,
+      hookEventName: 'Stop',
+      invocationNum: 5,
+      transcriptPath: tp(hookRootConv),
+      terminationReason: 'end_turn',
+    }, { HARNESS_TELEMETRY_DIR: stateDir, HARNESS_MEMORY_DIR: memoryDir });
+
+    const rootHookState = JSON.parse(readFileSync(join(stateDir, `${hookRootConv}.json`), 'utf-8'));
+    assert.equal(rootHookState.memoryNoteScaffolded, true);
+    const notesAfterRoot = listMemoryNotes({ memoryDir });
+    assert.equal(notesAfterRoot.sessions.some((s) => s.name.includes(hookRootConv.slice(0, 8))), true);
+
+    // Hook Stop auto-scaffold: subagent transcript (no USER_INPUT) -> MUST NOT create note
+    writeJsonl(tp(hookSubConv), [
+      { step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-24T12:01:00.000Z', model: 'gemini-4-flash', input_tokens: 300, cache_read_tokens: 500, output_tokens: 50, tool_calls: [] },
+    ]);
+    await runHook({
+      conversationId: hookSubConv,
+      hookEventName: 'Stop',
+      invocationNum: 6,
+      transcriptPath: tp(hookSubConv),
+      terminationReason: 'end_turn',
+    }, { HARNESS_TELEMETRY_DIR: stateDir, HARNESS_MEMORY_DIR: memoryDir });
+
+    const subHookState = JSON.parse(readFileSync(join(stateDir, `${hookSubConv}.json`), 'utf-8'));
+    assert.equal(subHookState.memoryNoteScaffolded, true);
+    const notesAfterSub = listMemoryNotes({ memoryDir });
+    assert.equal(notesAfterSub.sessions.some((s) => s.name.includes(hookSubConv.slice(0, 8))), false);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

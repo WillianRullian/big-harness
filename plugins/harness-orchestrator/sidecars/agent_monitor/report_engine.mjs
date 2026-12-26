@@ -2,10 +2,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
+  analyzeTranscript,
   buildTelemetrySnapshot,
   findAppDataDir,
   readConfiguredRoster,
   readInstalledSkills,
+  resolveCompactTranscriptPath,
 } from './telemetry_core.mjs';
 
 function resolveMemoryDir(options = {}) {
@@ -121,21 +123,40 @@ function readSessionMemories(memoryDir) {
   return { vaultAvailable, byId };
 }
 
-export function scaffoldSessionMemoryNote(conversationId = '', options = {}) {
-  const memoryDir = resolveMemoryDir(options);
+const CREATIVE_SKILL_RE = /video|editorial|sakuga|hyperframes|storyboard|presentation-deck|frontend-design/i;
+const BIG_HARNESS_FILE_RE = /(?:telemetry_core\.mjs|report_engine\.mjs|validate\.mjs|memory-vault\.mjs|rules\/AGENTS\.md)/i;
+
+function inferTaskType(detail) {
+  const skills = Object.keys(detail.diagnostics?.skillsRead || {});
+  const hasImageGen = Array.isArray(detail.agents)
+    && detail.agents.some((a) => a.id === 'image-generator' && (a.turns > 0 || a.delegatedCalls > 0));
+  if (hasImageGen || skills.some((s) => CREATIVE_SKILL_RE.test(s))) {
+    return 'creative-media';
+  }
+  const toolCounts = detail.diagnostics?.toolCounts || {};
+  const writeOps = (Number(toolCounts.edit_file) || 0) + (Number(toolCounts.write_file) || 0);
+  const verifiableEdits = Number(detail.diagnostics?.editCycles?.totalEdits || 0);
+  if (verifiableEdits === 0 && writeOps > 0) {
+    return 'docs';
+  }
+  const readOps = (Number(toolCounts.read_file) || 0) + (Number(toolCounts.search_web) || 0);
+  if (writeOps === 0 && readOps >= 3) {
+    return 'research';
+  }
+  return 'code';
+}
+
+function inferProjectSlug(detail) {
+  const editedFiles = Object.keys(detail.diagnostics?.editsByFile || {});
+  if (editedFiles.some((f) => BIG_HARNESS_FILE_RE.test(f))) {
+    return 'big-harness';
+  }
+  return 'geral';
+}
+
+function writeScaffoldedNote(detail, memoryDir, options = {}) {
   const sessionsDir = join(memoryDir, 'sessions');
   mkdirSync(sessionsDir, { recursive: true });
-
-  const snapshotOpts = {
-    ...(options.appDataDir !== undefined ? { appDataDir: options.appDataDir } : {}),
-    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
-  };
-  const snap = buildTelemetrySnapshot(conversationId || '', snapshotOpts);
-  const detail = snap.primary;
-  if (!detail) {
-    return { ok: false, error: 'Nenhuma sessão encontrada para criar nota.' };
-  }
 
   const shortId = detail.conversationId.slice(0, 8);
   const { byId } = readSessionMemories(memoryDir);
@@ -150,13 +171,17 @@ export function scaffoldSessionMemoryNote(conversationId = '', options = {}) {
     };
   }
 
-  const d = options.nowMs ? new Date(options.nowMs) : new Date();
+  const ts = options.dateMs ?? detail.mtimeMs ?? options.nowMs ?? Date.now();
+  const d = new Date(ts);
+  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
   const pad = (n) => String(n).padStart(2, '0');
-  const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const dateStr = `${valid.getFullYear()}-${pad(valid.getMonth() + 1)}-${pad(valid.getDate())}`;
   const filename = `${dateStr}-${shortId}.md`;
   const notePath = join(sessionsDir, filename);
   const t = detail.totals || {};
   const skillsList = Object.keys(detail.diagnostics?.skillsRead || {});
+  const taskType = inferTaskType(detail);
+  const project = inferProjectSlug(detail);
 
   const lines = [
     '---',
@@ -164,18 +189,18 @@ export function scaffoldSessionMemoryNote(conversationId = '', options = {}) {
     `session_id: ${JSON.stringify(detail.conversationId)}`,
     `short_id: ${JSON.stringify(shortId)}`,
     `date: ${dateStr}`,
-    'project: "big-harness"',
-    'task_type: code',
+    `project: ${JSON.stringify(project)}`,
+    `task_type: ${taskType}`,
     'outcome: completed',
     'intentional_patterns: []',
     'real_frictions: []',
     'harness_lessons: []',
-    'tags: [session-memory]',
+    'tags: [session-memory, auto-scaffold]',
     '---',
     '',
     `# Sessão \`${shortId}\``,
     '',
-    '- **Projeto:** [[projects/big-harness]]',
+    `- **Projeto:** [[projects/${project}]]`,
     `- **Modelo:** ${detail.selectedModel} | **Subagentes:** ${detail.subagentCount || 0} | **Tokens:** ${fmtNum(t.totalTokens)}`,
     `- **Cache:** ${t.cacheHitRatePct || 0}% | **Verificação:** ${detail.diagnostics?.editCycles?.verificationRatePct ?? 100}%`,
     skillsList.length ? `- **Skills detectadas:** ${skillsList.map((s) => `\`${s}\``).join(', ')}` : '- **Skills detectadas:** —',
@@ -199,6 +224,119 @@ export function scaffoldSessionMemoryNote(conversationId = '', options = {}) {
     filename,
     notePath,
     memoryDir,
+    taskType,
+    project,
+  };
+}
+
+export function scaffoldSessionMemoryNote(conversationId = '', options = {}) {
+  const memoryDir = resolveMemoryDir(options);
+  const snapshotOpts = {
+    ...(options.appDataDir !== undefined ? { appDataDir: options.appDataDir } : {}),
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+  };
+  const snap = buildTelemetrySnapshot(conversationId || '', snapshotOpts);
+  const detail = snap.primary;
+  if (!detail) {
+    return { ok: false, error: 'Nenhuma sessão encontrada para criar nota.' };
+  }
+  return writeScaffoldedNote(detail, memoryDir, options);
+}
+
+export function autoScaffoldSessionFromHook(conversationId, hookState, options = {}) {
+  const memoryDir = resolveMemoryDir(options);
+  if (!existsSync(memoryDir)) {
+    return { ok: false, skipped: true, reason: 'vault_missing' };
+  }
+  const convId = String(conversationId || '').trim();
+  if (!convId) return { ok: false, skipped: true, reason: 'empty_id' };
+
+  const shortId = convId.slice(0, 8);
+  const { byId } = readSessionMemories(memoryDir);
+  const existing = byId.get(convId) || byId.get(shortId);
+  if (existing) {
+    return {
+      ok: true,
+      alreadyExists: true,
+      filename: existing.filename,
+      notePath: join(memoryDir, 'sessions', existing.filename),
+      memoryDir,
+    };
+  }
+
+  const rawTp = hookState?.compactTranscriptPath || hookState?.transcriptPath || '';
+  const tp = resolveCompactTranscriptPath(rawTp);
+  if (!tp || !existsSync(tp)) {
+    return { ok: false, skipped: true, reason: 'transcript_missing' };
+  }
+
+  const analysis = analyzeTranscript(tp, hookState, [], {
+    skipStandby: true,
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+  });
+  if (!analysis.found || !analysis.hasUserInput) {
+    return { ok: false, skipped: true, reason: 'not_root_session' };
+  }
+
+  const detail = {
+    conversationId: convId,
+    selectedModel: analysis.selectedModel,
+    subagentCount: analysis.childLinks?.length || 0,
+    mtimeMs: analysis.mtimeMs,
+    totals: analysis.totals,
+    diagnostics: analysis.diagnostics,
+    agents: analysis.agents,
+  };
+  return writeScaffoldedNote(detail, memoryDir, options);
+}
+
+export function backfillSessionMemoryNotes(options = {}) {
+  const memoryDir = resolveMemoryDir(options);
+  mkdirSync(join(memoryDir, 'sessions'), { recursive: true });
+  const minTurns = Math.max(1, Number(options.minTurns ?? 2));
+  const snapshotOpts = {
+    ...(options.appDataDir !== undefined ? { appDataDir: options.appDataDir } : {}),
+    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+  };
+
+  const overview = buildTelemetrySnapshot('', snapshotOpts);
+  const allConvs = overview.conversations || [];
+  const created = [];
+  const skipped = [];
+
+  for (const conv of allConvs) {
+    if ((conv.totals?.turns || 0) < minTurns) {
+      skipped.push({ shortId: conv.conversationId.slice(0, 8), reason: 'below_min_turns' });
+      continue;
+    }
+    const detail = buildTelemetrySnapshot(conv.conversationId, snapshotOpts).primary;
+    if (!detail) continue;
+
+    const res = writeScaffoldedNote(detail, memoryDir, {
+      ...options,
+      dateMs: detail.mtimeMs || options.nowMs,
+    });
+    if (res.alreadyExists) {
+      skipped.push({ shortId: detail.conversationId.slice(0, 8), filename: res.filename, reason: 'already_exists' });
+    } else if (res.ok) {
+      created.push({
+        shortId: detail.conversationId.slice(0, 8),
+        filename: res.filename,
+        notePath: res.notePath,
+        taskType: res.taskType,
+        project: res.project,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    memoryDir,
+    totalRootConversations: allConvs.length,
+    created,
+    skipped,
   };
 }
 

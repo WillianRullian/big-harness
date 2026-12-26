@@ -68,8 +68,8 @@ Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/R
 | **`code-reviewer`** | Sensor independente de `git diff` (`APPROVED` / `CHANGES_REQUESTED`). | `read_file`, `run_command` |
 | **`security-auditor`** | Auditor AppSec/OWASP com severidade, vetor e remediação. | `read_file`, `run_command`, `search_web` |
 
-- **Telemetria & Agent Monitor (`v1.4.0`)**:
-  - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, erros, contagens de edição/verificação (ignorando docs/assets), delegações e modelo ativo.
+- **Telemetria & Agent Monitor (`v1.4.1`)**:
+  - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, erros, contagens de edição/verificação (ignorando docs/assets), delegações, modelo ativo e criam rascunhos automáticos de memória no evento `Stop` (para sessões raiz com `>= 5` invocações, sem sobrescrever notas existentes).
   - Painel Sidecar UI ([`sidecars/agent_monitor/`](./plugins/harness-orchestrator/sidecars/agent_monitor/index.html)) com alto contraste (Light/Dark), atualização automática a cada 1,5s, monitoramento da janela de contexto pós-`/compact` e aba **Relatórios** com integração ao cofre **Obsidian** (nota de sessão em 1 clique, supressão transparente de falsos positivos por contexto e espelhamento de relatórios em `scratch/harness_memory/reports/`).
 
 ---
@@ -148,6 +148,7 @@ Para evoluir suas skills, subagentes e o Agent Monitor continuamente:
    node ./scripts/analyze-traces.mjs
    node ./scripts/analyze-traces.mjs --limit 10 --markdown
    node ./scripts/analyze-traces.mjs --limit 10 --export
+   node ./scripts/analyze-traces.mjs --backfill-memory
    ```
 3. **Puxar alterações feitas direto em `$HOME/.gemini/config/` para o repositório**:
    - Windows: `.\scripts\sync-from-local.ps1`

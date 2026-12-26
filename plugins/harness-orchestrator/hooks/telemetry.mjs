@@ -101,7 +101,7 @@ function appendDelegation(list, entry) {
   return arr.slice(-100);
 }
 
-function updateTelemetry(payload) {
+async function updateTelemetry(payload) {
   if (!payload || typeof payload !== 'object') return;
   const convId = String(payload.conversationId || '').trim();
   if (!convId) return;
@@ -130,6 +130,7 @@ function updateTelemetry(payload) {
     toolCallsCount: 0,
     toolErrorsCount: 0,
     recentToolErrors: [],
+    memoryNoteScaffolded: false,
     lastEditAt: 0,
     lastVerifyAt: 0,
     updatedAt: now,
@@ -263,6 +264,21 @@ function updateTelemetry(payload) {
     prev.status = 'IDLE';
     prev.currentTool = '';
     prev.terminationReason = String(payload.terminationReason || '');
+    if (
+      !prev.memoryNoteScaffolded
+      && Number(prev.invocationNum || 0) >= 5
+      && process.env.HARNESS_DISABLE_AUTO_MEMORY !== '1'
+    ) {
+      try {
+        const { autoScaffoldSessionFromHook } = await import('../sidecars/agent_monitor/report_engine.mjs');
+        const res = autoScaffoldSessionFromHook(convId, prev);
+        if (res?.ok || res?.reason === 'not_root_session') {
+          prev.memoryNoteScaffolded = true;
+        }
+      } catch {
+        // Never fail the Stop hook if memory vault scaffolding fails
+      }
+    }
   }
 
   writeConversationState(filePath, prev);
@@ -274,7 +290,7 @@ try {
   if (raw) {
     const payload = JSON.parse(raw);
     eventName = String(payload?.hookEventName || '');
-    updateTelemetry(payload);
+    await updateTelemetry(payload);
   }
 } catch {
   // Never fail the hook due to malformed stdin or filesystem locks
