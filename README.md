@@ -1,6 +1,6 @@
 # big-harness
 
-Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **19 skills curadas e 100% offline**, **7 subagentes especialistas**, **hooks de telemetria**, analisador de traces, **cofre local gratuito compatível com Obsidian** e painel ao vivo **Agent & Token Monitor**.
+Harness pessoal para agentes de IA com arquitetura **Orchestrator-First**, preservação rigorosa da janela de contexto, **19 skills curadas e 100% offline**, **8 subagentes especialistas**, **hooks de telemetria**, analisador de traces, **cofre local gratuito compatível com Obsidian** e painel ao vivo **Agent & Token Monitor**.
 
 ---
 
@@ -27,10 +27,11 @@ flowchart TB
         SK_OPS["Docs, Dados e Ops (8)"]
     end
 
-    subgraph agents["Delegação Especializada (7 Subagentes + Workflows)"]
+    subgraph agents["Delegação Especializada (8 Subagentes + Workflows)"]
         subgraph guides["Guides (Read-Only)"]
             A_MAP["context-mapper"]
             A_DES["design-architect"]
+            A_3D["3d-architect"]
             A_DAT["data-architect"]
         end
         subgraph execution["Execução (Escrita Controlada)"]
@@ -82,7 +83,7 @@ flowchart LR
 
     subgraph runtime["Ambiente Instalado (~/.gemini/config/)"]
         R_SK["skills/ (18 globais)"]
-        R_PL["plugins/harness-orchestrator/ (v1.4.1)"]
+        R_PL["plugins/harness-orchestrator/ (v1.5.0)"]
         R_CLI["~/.gemini/antigravity/scratch/agent-monitor-cli.mjs"]
     end
 
@@ -132,7 +133,7 @@ flowchart LR
 | **`frontend-design`** | Direção visual intencional, disciplina anti-slop, tokens semânticos **W3C DTCG**, `DESIGN.md`, motion *compositor-only* e sensor WCAG/contraste [`audit-design-tokens.mjs`](./skills/frontend-design/scripts/audit-design-tokens.mjs). | [SKILL.md](./skills/frontend-design/SKILL.md) |
 | **`web-design-guidelines`** | HTML semântico, acessibilidade (WCAG 2.2 AA / ARIA / foco / alvos), CLS, performance e SEO técnico. | [SKILL.md](./skills/web-design-guidelines/SKILL.md) |
 | **`webapp-testing`** | Validação ponta a ponta em navegador real (console, rede, fluxos e layout). | [SKILL.md](./skills/webapp-testing/SKILL.md) |
-| **`3d-modeling`** | Pipeline 3D em 2 fases: blockout low-poly paramétrico ([`compile-blockout.mjs`](./skills/3d-modeling/scripts/compile-blockout.mjs) com preview WebGL2 offline), portão de aprovação, sensor [`audit-mesh.mjs`](./skills/3d-modeling/scripts/audit-mesh.mjs) e estúdio Three.js local ([`scaffold-threejs-studio.mjs`](./skills/3d-modeling/scripts/scaffold-threejs-studio.mjs)). | [SKILL.md](./skills/3d-modeling/SKILL.md) |
+| **`3d-modeling`** | Pipeline 3D em 2 fases: blockout low-poly ([`compile-blockout.mjs`](./skills/3d-modeling/scripts/compile-blockout.mjs)), sensor [`audit-mesh.mjs`](./skills/3d-modeling/scripts/audit-mesh.mjs), render 3D PBR WebGL2 offline ([`render-pbr-viewer.mjs`](./skills/3d-modeling/scripts/render-pbr-viewer.mjs)), estúdio Three.js ([`scaffold-threejs-studio.mjs`](./skills/3d-modeling/scripts/scaffold-threejs-studio.mjs)) e templates CAD/Blender ([`scaffold-cad-blender.mjs`](./skills/3d-modeling/scripts/scaffold-cad-blender.mjs)). | [SKILL.md](./skills/3d-modeling/SKILL.md) |
 
 ### 4. Ferramentas, Documentação & Meta-Skills
 | Skill | Descrição | Arquivo |
@@ -153,19 +154,20 @@ flowchart LR
 Empacotado em [`plugins/harness-orchestrator/`](./plugins/harness-orchestrator/README.md):
 
 - **Regra Global Always-On**: [`rules/AGENTS.md`](./plugins/harness-orchestrator/rules/AGENTS.md)
-- **7 Subagentes Especialistas (`agents/`)**:
+- **8 Subagentes Especialistas (`agents/`)**:
 
 | Subagente | Papel no Harness | Permissões (`tools`) |
 | :--- | :--- | :--- |
 | **`context-mapper`** | Explorador somente-leitura; devolve mapas compactos (até ~400 palavras). | `read_file`, `run_command`, `search_web` |
 | **`design-architect`** | Planejador de Design Engineering & UI/UX; gera Design Blueprints completos antes da implementação. | `read_file`, `run_command`, `search_web` |
+| **`3d-architect`** | Arquiteto 3D/CAD somente-leitura; planeja `model-spec.json`, blockout low-poly, render PBR e trilha final. | `read_file`, `run_command`, `search_web` |
 | **`data-architect`** | Arquiteto de dados somente-leitura; gera Data Architecture Blueprints (*expand-and-contract*, índices, N+1, seeds). | `read_file`, `run_command`, `search_web` |
 | **`code-implementer`** | Executor cirúrgico focado em escopo estrito e verificação local. | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` |
 | **`test-engineer`** | Criação e execução de suítes de testes e cobertura de bordas. | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` |
 | **`code-reviewer`** | Sensor independente de `git diff` (`APPROVED` / `CHANGES_REQUESTED`). | `read_file`, `run_command` |
 | **`security-auditor`** | Auditor AppSec/OWASP com severidade, vetor e remediação. | `read_file`, `run_command`, `search_web` |
 
-- **Telemetria & Agent Monitor (`v1.4.1`)**:
+- **Telemetria & Agent Monitor (`v1.5.0`)**:
   - Hooks ([`hooks.json`](./plugins/harness-orchestrator/hooks.json) + [`hooks/telemetry.mjs`](./plugins/harness-orchestrator/hooks/telemetry.mjs)) capturam duração em ms, ferramenta atual, erros, contagens de edição/verificação (ignorando docs/assets), delegações, modelo ativo e criam rascunhos automáticos de memória no evento `Stop` (para sessões raiz com `>= 5` invocações, sem sobrescrever notas existentes).
   - Painel Sidecar UI ([`sidecars/agent_monitor/`](./plugins/harness-orchestrator/sidecars/agent_monitor/index.html)) com alto contraste (Light/Dark), atualização automática a cada 1,5s, monitoramento da janela de contexto pós-`/compact` e aba **Relatórios** com integração ao cofre **Obsidian** (nota de sessão em 1 clique, supressão transparente de falsos positivos por contexto e espelhamento de relatórios em `scratch/harness_memory/reports/`).
 
