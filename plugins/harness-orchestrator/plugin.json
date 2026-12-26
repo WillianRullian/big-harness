@@ -1,8 +1,8 @@
 {
   "name": "harness-orchestrator",
   "displayName": "Harness Orchestrator & Elite Subagents",
-  "version": "1.4.1",
-  "description": "Token-efficient Orchestrator-First architecture: always-on planning/delegation rules + 7 specialist subagents (context-mapper, design-architect, data-architect, code-implementer, test-engineer, code-reviewer, security-auditor), telemetry hooks, Agent Monitor sidecar with Harness Evolution Reports & local Obsidian session memory integration, and workflow playbook.",
+  "version": "1.5.0",
+  "description": "Token-efficient Orchestrator-First architecture: always-on planning/delegation rules + 8 specialist subagents (context-mapper, design-architect, 3d-architect, data-architect, code-implementer, test-engineer, code-reviewer, security-auditor), telemetry hooks, Agent Monitor sidecar with Harness Evolution Reports & local Obsidian session memory integration, and workflow playbook.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Mapeie a arquitetura deste projeto usando o context-mapper sem poluir o contexto principal",

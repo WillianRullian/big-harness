@@ -14,6 +14,7 @@ Define o protocolo global para que o agente principal atue como Arquiteto/Planej
 ### 2. Subagentes Especialistas (`agents/`)
 - **`context-mapper`**: Explorador somente-leitura (`[read_file, run_command, search_web]`) que retorna mapas compactos de até ~400 palavras.
 - **`design-architect`**: Planejador de Design Engineering & UI/UX (`[read_file, run_command, search_web]`) que incorpora `frontend-design`, `web-design-guidelines`, `presentation-deck` e `webapp-testing` para gerar Design Blueprints executáveis.
+- **`3d-architect`**: Arquiteto 3D/CAD somente-leitura (`[read_file, run_command, search_web]`) para rascunhos `model-spec.json` low-poly, portão de aprovação, render PBR WebGL2 e trilhas Three.js/`build123d`/`manifold3d`/Blender.
 - **`data-architect`**: Arquiteto de dados somente-leitura (`[read_file, run_command, search_web]`) para modelagem, migrations *expand-and-contract*, índices, prevenção de N+1 e seeds determinísticos.
 - **`code-implementer`**: Executor cirúrgico (`[read_file, edit_file, write_file, run_command, manage_task]`) focado em escopo estrito e verificação local.
 - **`test-engineer`**: Especialista em testes automatizados e casos de borda (`[read_file, edit_file, write_file, run_command, manage_task]`).

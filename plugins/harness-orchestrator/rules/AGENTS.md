@@ -21,6 +21,7 @@ Operate **Orchestrator-First**: the strongest model acts as **Architect, Planner
 - **Agentless Fast-Path (`1–3` files / local bug):** Locate symbol, patch minimally, run reproduction test directly.
 - **Discovery (`>3` files):** `context-mapper` or `research`.
 - **UI/UX / Decks / Spatial:** `design-architect` BEFORE coding (Design Blueprint: DTCG tokens, grid, states, WCAG 2.2 AA, motion).
+- **3D Modeling / CAD / Assets:** `3d-architect` BEFORE building (`model-spec.json` + low-poly blockout gate).
 - **Data / Schema / Migrations:** `data-architect` BEFORE coding (zero-downtime Data Blueprint).
 - **Web / Live UI Validation:** `browser` (`Model: "flash"` default).
 - **Isolated Implementation / Refactor:** Execution model or `code-implementer` (`Workspace: "share"` for parallel edits).
