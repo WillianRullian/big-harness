@@ -250,16 +250,31 @@ def hex_to_rgba(hex_color: str):
 
 def create_material(name: str, cfg: dict):
     mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs["Base Color"].default_value = hex_to_rgba(cfg.get("color", "#94a3b8"))
-        bsdf.inputs["Roughness"].default_value = float(cfg.get("roughness", 0.5))
-        bsdf.inputs["Metallic"].default_value = float(cfg.get("metalness", 0.1))
+    if bpy.app.version < (5, 0, 0) and hasattr(mat, "use_nodes"):
+        mat.use_nodes = True
+    if mat.node_tree:
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs["Base Color"].default_value = hex_to_rgba(cfg.get("color", "#94a3b8"))
+            bsdf.inputs["Roughness"].default_value = float(cfg.get("roughness", 0.5))
+            bsdf.inputs["Metallic"].default_value = float(cfg.get("metalness", 0.1))
     return mat
 
 
-def add_part_mesh(part: dict):
+def apply_smooth(obj):
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    try:
+        bpy.ops.object.shade_auto_smooth()
+    except Exception:
+        try:
+            bpy.ops.object.shade_smooth()
+        except Exception:
+            pass
+
+
+def add_part_mesh(part: dict, name: str):
     shape = part["shape"]
     p = part.get("params", {})
     if shape == "box":
@@ -288,16 +303,34 @@ def add_part_mesh(part: dict):
         geom = bmesh.ops.extrude_face_region(bm, geom=[face])
         bmesh.ops.translate(bm, vec=(0, 0, h), verts=[e for e in geom["geom"] if isinstance(e, bmesh.types.BMVert)])
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-        mesh = bpy.data.meshes.new(part["id"])
+        mesh = bpy.data.meshes.new(name)
         bm.to_mesh(mesh)
         bm.free()
-        obj = bpy.data.objects.new(part["id"], mesh)
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.collection.objects.link(obj)
+    elif shape == "lathe":
+        raw_profile = [(max(0.0, float(pt[0])), float(pt[1])) for pt in p.get("profile", [])]
+        if raw_profile and raw_profile[0][0] > 1e-6:
+            raw_profile.insert(0, (0.0, raw_profile[0][1]))
+        if raw_profile and raw_profile[-1][0] > 1e-6:
+            raw_profile.append((0.0, raw_profile[-1][1]))
+        bm = bmesh.new()
+        verts = [bm.verts.new((r, 0.0, y)) for r, y in raw_profile]
+        edges = [bm.edges.new((verts[i], verts[i + 1])) for i in range(len(verts) - 1)]
+        steps = max(16, int(p.get("radialSegments", 32)))
+        bmesh.ops.spin(bm, geom=verts + edges, cent=(0.0, 0.0, 0.0), axis=(0.0, 0.0, 1.0), angle=2.0 * math.pi, steps=steps, use_merge=True)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        mesh = bpy.data.meshes.new(name)
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new(name, mesh)
         bpy.context.collection.objects.link(obj)
     else:
         bpy.ops.mesh.primitive_cube_add(size=0.1)
         obj = bpy.context.active_object
-    obj.name = part["id"]
-    bpy.ops.object.shade_auto_smooth()
+    obj.name = name
+    apply_smooth(obj)
     return obj
 
 
@@ -306,39 +339,103 @@ def build_scene(spec_path: Path, out_dir: Path):
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     mats = {k: create_material(k, v) for k, v in spec.get("materials", {}).items()}
 
+    origin_empty = bpy.data.objects.new("WorldOriginMirrorRef", None)
+    origin_empty.location = (0.0, 0.0, 0.0)
+    bpy.context.collection.objects.link(origin_empty)
+
     for part in spec.get("parts", []):
-        obj = add_part_mesh(part)
-        x, y, z = part.get("position", [0, 0, 0])
-        rx, ry, rz = part.get("rotationDeg", [0, 0, 0])
-        obj.location = (x, -z, y)
-        obj.rotation_euler = (math.radians(rx), math.radians(-rz), math.radians(ry))
+        pos = part.get("position", [0, 0, 0])
+        rot = part.get("rotationDeg", [0, 0, 0])
+        arr = part.get("array") or {}
+        count = int(arr.get("count", 1))
+        placements = []
+        if count > 1 and arr.get("type") == "radial":
+            rad = float(arr.get("radius", 0.0))
+            for i in range(count):
+                ang = (i / count) * 2.0 * math.pi
+                p_i = [pos[0] + math.cos(ang) * rad, pos[1], pos[2] + math.sin(ang) * rad]
+                r_i = [rot[0], rot[1] - math.degrees(ang), rot[2]]
+                placements.append((f"{part['id']}_{i}", p_i, r_i))
+        elif count > 1:
+            off = arr.get("offset", [0, 0, 0])
+            for i in range(count):
+                p_i = [pos[0] + off[0] * i, pos[1] + off[1] * i, pos[2] + off[2] * i]
+                placements.append((f"{part['id']}_{i}", p_i, rot))
+        else:
+            placements.append((part["id"], pos, rot))
+
         mat = mats.get(part.get("material"))
-        if mat:
-            obj.data.materials.append(mat)
-        if part.get("mirror") == "x":
-            mod = obj.modifiers.new("MirrorX", type="MIRROR")
-            mod.use_axis = (True, False, False)
+        m_axis = part.get("mirror")
+        for inst_name, p_i, r_i in placements:
+            obj = add_part_mesh(part, inst_name)
+            x, y, z = p_i
+            rx, ry, rz = r_i
+            obj.location = (x, -z, y)
+            obj.rotation_euler = (math.radians(rx), math.radians(-rz), math.radians(ry))
+            if mat:
+                obj.data.materials.append(mat)
+            if m_axis in ("x", "y", "z"):
+                mod = obj.modifiers.new(f"Mirror{m_axis.upper()}", type="MIRROR")
+                mod.mirror_object = origin_empty
+                mod.use_axis = (m_axis == "x", m_axis == "z", m_axis == "y")
+
+    world = bpy.data.worlds.new("StudioWorld")
+    bpy.context.scene.world = world
+    if bpy.app.version < (5, 0, 0) and hasattr(world, "use_nodes"):
+        world.use_nodes = True
+    if world.node_tree:
+        bg = world.node_tree.nodes.get("Background")
+        if bg:
+            bg.inputs[0].default_value = (0.04, 0.05, 0.07, 1.0)
+            bg.inputs[1].default_value = 0.8
 
     bpy.ops.object.light_add(type="AREA", location=(1.8, -1.8, 2.2))
     key = bpy.context.active_object
     key.data.energy = 180.0
     key.data.size = 1.5
 
+    bpy.ops.object.light_add(type="AREA", location=(-1.8, 1.4, 1.5))
+    fill = bpy.context.active_object
+    fill.data.energy = 70.0
+    fill.data.size = 2.0
+
+    target = bpy.data.objects.new("CameraTarget", None)
+    target.location = (0.0, 0.0, 0.22)
+    bpy.context.collection.objects.link(target)
+
     bpy.ops.object.camera_add(location=(1.2, -1.2, 0.85))
     cam = bpy.context.active_object
-    cam.rotation_euler = (math.radians(62), 0.0, math.radians(45))
+    track = cam.constraints.new(type="TRACK_TO")
+    track.target = target
+    track.track_axis = "TRACK_NEGATIVE_Z"
+    track.up_axis = "UP_Y"
     bpy.context.scene.camera = cam
-    bpy.context.scene.render.engine = "BLENDER_EEVEE_NEXT"
+
+    available_engines = {e.identifier for e in bpy.context.scene.render.bl_rna.properties["engine"].enum_items}
+    for candidate in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "CYCLES", "BLENDER_WORKBENCH"):
+        if candidate in available_engines:
+            bpy.context.scene.render.engine = candidate
+            break
     bpy.context.scene.render.resolution_x = 1280
     bpy.context.scene.render.resolution_y = 960
 
     out_dir.mkdir(parents=True, exist_ok=True)
     name = spec.get("meta", {}).get("name", "model")
     bpy.context.scene.render.filepath = str(out_dir / f"{name}-studio.png")
-    bpy.ops.render.render(write_still=True)
+    try:
+        bpy.ops.render.render(write_still=True)
+    except Exception as exc:
+        if "CYCLES" in available_engines and bpy.context.scene.render.engine != "CYCLES":
+            print(f"[blender] {bpy.context.scene.render.engine} headless render failed ({exc}); falling back to CYCLES CPU")
+            bpy.context.scene.render.engine = "CYCLES"
+            bpy.context.scene.cycles.device = "CPU"
+            bpy.context.scene.cycles.samples = 16
+            bpy.ops.render.render(write_still=True)
+        else:
+            raise
     bpy.ops.wm.save_as_mainfile(filepath=str(out_dir / f"{name}.blend"))
-    bpy.ops.export_scene.gltf(filepath=str(out_dir / f"{name}.glb"), export_format="GLB", export_yup=True)
-    print(f"[blender] Exported {name}.blend, {name}.glb, and {name}-studio.png")
+    bpy.ops.export_scene.gltf(filepath=str(out_dir / f"{name}.glb"), export_format="GLB", export_yup=True, export_apply=True)
+    print(f"[blender] Exported {name}.blend, {name}.glb, and {name}-studio.png (engine={bpy.context.scene.render.engine})")
 
 
 if __name__ == "__main__":
