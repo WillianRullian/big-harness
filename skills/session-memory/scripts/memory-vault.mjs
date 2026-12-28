@@ -1,7 +1,21 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const VAULT_SUBDIRS = ['sessions', 'projects', 'lessons', 'reports', 'templates', 'assets', '.obsidian'];
@@ -21,6 +35,7 @@ Thumbs.db
 # Never allow secrets, credentials, or raw transcripts in vault
 .env
 .env.*
+*.env
 *.pem
 *.key
 *.p12
@@ -34,9 +49,12 @@ telemetry_state/
 
 const VAULT_GITATTRIBUTES = `* text=auto eol=lf\n`;
 
-const VAULT_FORBIDDEN_FILE_RE = /(^|[\\/])(\.env(\..+)?|telemetry_state(\.json|[\\/].*)?|transcript.*\.jsonl|id_rsa|workspace(-mobile)?\.json|.*\.(pem|key|p12|pfx|dump))$/i;
-const PUBLIC_HARNESS_REMOTE_RE = /[/:]big-harness(\.git)?$/i;
+const VAULT_FORBIDDEN_FILE_RE = /(^|[\\/])([^\\/]*\.env(\..+)?|telemetry_state(\.json|[\\/].*)?|transcript.*\.jsonl|id_rsa|id_ed25519|id_ecdsa|id_dsa|workspace(-mobile)?\.json|.*secret.*|.*credential.*|.*token.*\.json|.*\.(pem|key|p12|pfx|kdbx|ppk|jks|dump))$/i;
+const PUBLIC_HARNESS_REMOTE_RE = /[/:]big-harness$/i;
+const VALID_REMOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CONFLICT_MARKER_RE = /^(<{7}|={7}|>{7})( |$)/m;
+const CONFLICT_SCAN_EXTS = new Set(['.md', '.json', '.canvas', '.txt']);
+const SYNC_LOCK_STALE_MS = 5 * 60 * 1000;
 
 const ALLOWED_TASK_TYPES = new Set(['code', 'docs', 'creative-media', 'research', 'refactor']);
 const ALLOWED_OUTCOMES = new Set(['completed', 'partial', 'blocked', 'abandoned']);
@@ -500,12 +518,32 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeRemoteUrl(url) {
+  return String(url || '')
+    .trim()
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '');
+}
+
+function redactText(text) {
+  return String(text || '')
+    .replace(/https?:\/\/[^@\s]+@/gi, 'https://[REDACTED]@')
+    .trim();
+}
+
+function isValidBranchName(branch) {
+  if (!branch || branch.startsWith('-') || branch.endsWith('/') || branch.endsWith('.lock')) return false;
+  if (branch.includes('..') || branch.includes('@{')) return false;
+  return !/[\s~^:?*[\\\x00-\x1f\x7f]/.test(branch);
+}
+
 function buildVaultSecretPatterns(skipOsUser = false) {
   const patterns = [
     { re: new RegExp('\\b' + 'gho' + '_[A-Za-z0-9_]{10,}\\b'), label: 'GitHub OAuth token' },
     { re: new RegExp('\\b' + 'ghp' + '_[A-Za-z0-9_]{10,}\\b'), label: 'GitHub PAT' },
     { re: new RegExp('\\b' + 'github_pat' + '_[A-Za-z0-9_]{10,}\\b'), label: 'GitHub fine-grained PAT' },
-    { re: new RegExp('\\b' + 'sk' + '-[A-Za-z0-9]{16,}\\b'), label: 'API secret key' },
+    { re: new RegExp('\\b' + 'sk' + '-[A-Za-z0-9_-]{16,}\\b'), label: 'API secret key' },
     { re: new RegExp('\\b' + 'AIza' + '[0-9A-Za-z_-]{20,}\\b'), label: 'Google API key' },
     { re: new RegExp('\\b' + 'AKIA' + '[0-9A-Z]{16}\\b'), label: 'AWS access key' },
     { re: new RegExp('-----BEGIN ' + '(?:RSA |EC |OPENSSH )?PRIVATE KEY-----'), label: 'PEM private key' },
@@ -522,7 +560,7 @@ function buildVaultSecretPatterns(skipOsUser = false) {
       const osUser = String(userInfo().username || '').trim();
       if (osUser.length >= 3) {
         patterns.unshift({
-          re: new RegExp(`\\b${escapeRegex(osUser)}\\b`, 'i'),
+          re: new RegExp(`(?<![A-Za-z0-9])${escapeRegex(osUser)}(?![A-Za-z0-9])`, 'i'),
           label: 'OS username',
         });
       }
@@ -540,7 +578,9 @@ function runGit(vaultDir, args, options = {}) {
   return execFileSync('git', ['-C', vaultDir, ...netPrefix, ...args], {
     encoding: 'utf-8',
     maxBuffer: 20 * 1024 * 1024,
-    stdio: options.ignoreStderr ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+    timeout: options.network ? 60_000 : 30_000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
@@ -558,7 +598,10 @@ function findConflictMarkers(vaultDir) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      } else if (entry.isFile()) {
+        const dot = entry.name.lastIndexOf('.');
+        const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : '';
+        if (!CONFLICT_SCAN_EXTS.has(ext)) continue;
         try {
           const text = readFileSync(full, 'utf-8');
           if (CONFLICT_MARKER_RE.test(text)) {
@@ -574,25 +617,25 @@ function findConflictMarkers(vaultDir) {
   return hits;
 }
 
-export function auditVaultStagedDiff(vaultDir, options = {}) {
-  const absVault = resolve(vaultDir);
-  const diffText = runGit(absVault, ['diff', '--cached', '--unified=0']);
-  const patterns = buildVaultSecretPatterns(Boolean(options.skipOsUser));
-
+function auditDiffPayload(diffText, names, skipOsUser = false) {
+  const patterns = buildVaultSecretPatterns(skipOsUser);
   const blockers = [];
   const warnings = [];
-  const files = new Set();
+  const files = new Set(names);
+
+  for (const name of names) {
+    if (VAULT_FORBIDDEN_FILE_RE.test(name) || VAULT_FORBIDDEN_FILE_RE.test(basename(name))) {
+      blockers.push({ file: name, rule: 'forbidden-file', detail: `Forbidden file in vault diff: ${name}` });
+    }
+  }
+
   let addedLinesCount = 0;
   let currentFile = '';
-
   for (const line of String(diffText || '').split(/\r?\n/)) {
     const fileMatch = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
     if (fileMatch) {
       currentFile = fileMatch[2];
       files.add(currentFile);
-      if (VAULT_FORBIDDEN_FILE_RE.test(currentFile) || VAULT_FORBIDDEN_FILE_RE.test(basename(currentFile))) {
-        blockers.push({ file: currentFile, rule: 'forbidden-file', detail: `Forbidden file staged in vault: ${currentFile}` });
-      }
       continue;
     }
     if (line.startsWith('+++ ') || line.startsWith('--- ')) continue;
@@ -607,13 +650,110 @@ export function auditVaultStagedDiff(vaultDir, options = {}) {
     }
   }
 
-  return {
-    ok: blockers.length === 0,
-    filesCount: files.size,
-    addedLinesCount,
-    blockers,
-    warnings,
-  };
+  return { ok: blockers.length === 0, filesCount: files.size, addedLinesCount, blockers, warnings };
+}
+
+export function auditVaultStagedDiff(vaultDir, options = {}) {
+  const absVault = resolve(vaultDir);
+  const namesRaw = runGit(absVault, ['-c', 'core.quotepath=false', 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z']);
+  const names = namesRaw.split('\0').filter(Boolean);
+  const diffText = runGit(absVault, ['-c', 'core.quotepath=false', 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--unified=0']);
+  return auditDiffPayload(diffText, names, Boolean(options.skipOsUser));
+}
+
+function auditVaultRangeDiff(vaultDir, rangeSpec, options = {}) {
+  const absVault = resolve(vaultDir);
+  const namesRaw = runGit(absVault, ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', rangeSpec]);
+  const names = namesRaw.split('\0').filter(Boolean);
+  const diffText = runGit(absVault, ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', rangeSpec]);
+  return auditDiffPayload(diffText, names, Boolean(options.skipOsUser));
+}
+
+function canonicalizeForContainment(targetPath) {
+  const abs = resolve(targetPath);
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  }
+  const parent = dirname(abs);
+  if (parent === abs) return abs;
+  return join(canonicalizeForContainment(parent), basename(abs));
+}
+
+function isPathInside(parentDir, targetPath) {
+  const canonParent = canonicalizeForContainment(parentDir);
+  const canonTarget = canonicalizeForContainment(targetPath);
+  const rel = relative(canonParent, canonTarget);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function appendSyncLog(logFile, vaultDir, entry) {
+  if (!logFile) return;
+  try {
+    const absLog = resolve(logFile);
+    if (isPathInside(vaultDir, absLog)) return;
+    if (existsSync(absLog) && lstatSync(absLog).isSymbolicLink()) return;
+    mkdirSync(dirname(absLog), { recursive: true });
+    const absVault = resolve(vaultDir);
+    const safeEntry = {
+      at: new Date().toISOString(),
+      ok: Boolean(entry.ok),
+      dryRun: Boolean(entry.dryRun),
+      stage: String(entry.stage || 'complete'),
+      committed: Boolean(entry.committed),
+      commitHash: String(entry.commitHash || ''),
+      pulled: Boolean(entry.pulled),
+      pushed: Boolean(entry.pushed),
+      stagedCount: Array.isArray(entry.stagedFiles) ? entry.stagedFiles.length : 0,
+      blockers: Array.isArray(entry.blockers)
+        ? entry.blockers.slice(0, 10).map((b) => {
+            const rawFile = String(b.file || '');
+            const safeFile = rawFile === absVault ? '(vault)' : redactText(rawFile).slice(0, 120);
+            return { rule: String(b.rule || 'unknown'), file: safeFile };
+          })
+        : [],
+    };
+    appendFileSync(absLog, `${JSON.stringify(safeEntry)}\n`, 'utf-8');
+  } catch {
+    // Never fail sync due to log write errors
+  }
+}
+
+function acquireSyncLock(vaultDir) {
+  const lockPath = join(vaultDir, '.git', 'harness-sync.lock');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf-8');
+      closeSync(fd);
+      return { acquired: true, lockPath };
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return { acquired: false, lockPath, reason: 'lock_error' };
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > SYNC_LOCK_STALE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      return { acquired: false, lockPath, reason: 'locked' };
+    }
+  }
+  return { acquired: false, lockPath, reason: 'locked' };
+}
+
+function releaseSyncLock(lock) {
+  if (!lock?.acquired || !lock.lockPath) return;
+  try {
+    unlinkSync(lock.lockPath);
+  } catch {
+    // Ignore cleanup errors
+  }
 }
 
 function getVaultCounts(vaultDir) {
@@ -626,6 +766,108 @@ function getVaultCounts(vaultDir) {
   };
 }
 
+function writeJsonAtomic(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const text = JSON.stringify(data, null, 2);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmp, text, 'utf-8');
+    renameSync(tmp, filePath);
+  } catch {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    } catch {
+      // Ignore temp cleanup errors
+    }
+    throw new Error('atomic_write_failed');
+  }
+}
+
+function countLocalAhead(vaultDir, remote, branch) {
+  try {
+    const out = runGit(vaultDir, ['rev-list', '--count', `${remote}/${branch}..HEAD`]).trim();
+    const n = Number(out);
+    return Number.isFinite(n) && n >= 0 ? n : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function triggerBackgroundMemorySync(options = {}) {
+  if (
+    process.env.HARNESS_DISABLE_AUTO_MEMORY === '1'
+    || process.env.HARNESS_DISABLE_AUTO_MEMORY_SYNC === '1'
+  ) {
+    return { triggered: false, reason: 'disabled' };
+  }
+
+  const vaultDir = resolveMemoryVaultDir(options);
+  if (!existsSync(join(vaultDir, '.git'))) {
+    return { triggered: false, reason: 'not_git_repo', vaultDir };
+  }
+
+  const stateDir = options.stateDir
+    ? resolve(options.stateDir)
+    : (process.env.HARNESS_TELEMETRY_DIR
+      ? resolve(process.env.HARNESS_TELEMETRY_DIR)
+      : join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state'));
+  const stateFile = join(stateDir, 'memory-sync-state.json');
+  const logFile = options.logFile ? resolve(options.logFile) : join(stateDir, 'memory-sync.log');
+
+  const rawCooldown = String(process.env.HARNESS_MEMORY_SYNC_COOLDOWN_MS ?? '').trim();
+  const envCooldown = rawCooldown !== '' ? Number(rawCooldown) : NaN;
+  const baseCooldown = Number.isFinite(options.cooldownMs) && options.cooldownMs >= 0
+    ? options.cooldownMs
+    : (Number.isFinite(envCooldown) && envCooldown >= 0 ? envCooldown : 15 * 60 * 1000);
+  const effectiveCooldown = options.forceShortCooldown
+    ? Math.min(baseCooldown, 60 * 1000)
+    : baseCooldown;
+
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  let lastTriggeredAt = 0;
+  try {
+    if (existsSync(stateFile)) {
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf-8'));
+      lastTriggeredAt = Number(parsed?.lastTriggeredAt) || 0;
+    }
+  } catch {
+    lastTriggeredAt = 0;
+  }
+
+  if (lastTriggeredAt > 0 && nowMs - lastTriggeredAt < effectiveCooldown) {
+    return {
+      triggered: false,
+      reason: 'cooldown',
+      vaultDir,
+      stateFile,
+      nextEligibleInMs: effectiveCooldown - (nowMs - lastTriggeredAt),
+    };
+  }
+
+  try {
+    writeJsonAtomic(stateFile, { lastTriggeredAt: nowMs, vaultDir });
+  } catch {
+    return { triggered: false, reason: 'state_write_failed', vaultDir, stateFile };
+  }
+
+  const scriptPath = fileURLToPath(import.meta.url);
+  const dryRun = Boolean(options.dryRun || process.env.HARNESS_MEMORY_SYNC_DRY_RUN === '1');
+  const skipOsUser = Boolean(options.skipOsUser || process.env.HARNESS_MEMORY_SYNC_SKIP_OS_USER === '1');
+  const args = [scriptPath, 'sync', '--vault', vaultDir, '--log-file', logFile];
+  if (dryRun) args.push('--dry-run');
+  if (skipOsUser) args.push('--skip-os-user');
+
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.on('error', () => {});
+  child.unref();
+
+  return { triggered: true, vaultDir, logFile, stateFile };
+}
+
 export function syncMemoryVault(options = {}) {
   const vaultDir = resolveMemoryVaultDir(options);
   const remote = String(options.remote || 'origin').trim() || 'origin';
@@ -633,42 +875,88 @@ export function syncMemoryVault(options = {}) {
   const noPush = Boolean(options.noPush);
   const pullOnly = Boolean(options.pullOnly);
   const skipOsUser = Boolean(options.skipOsUser);
+  const logFile = options.logFile ? String(options.logFile).trim() : '';
+  let lock = null;
+  const finalize = (res) => {
+    releaseSyncLock(lock);
+    lock = null;
+    if (logFile) appendSyncLog(logFile, vaultDir, res);
+    return res;
+  };
 
-  // Gate 1: Git repository & private remote guard
+  // Gate 1: Git repository, safe remote/branch names & private push-URL guard
   if (!existsSync(join(vaultDir, '.git'))) {
-    return {
+    return finalize({
       ok: false,
       stage: 'precheck',
       vaultDir,
       remote,
-      blockers: [{ file: vaultDir, rule: 'not-git-repo', detail: `Vault is not a Git repository: ${vaultDir}` }],
+      blockers: [{ file: vaultDir, rule: 'not-git-repo', detail: 'Vault is not a Git repository' }],
       warnings: [],
-    };
+    });
   }
 
-  let remoteUrl = '';
+  if (!VALID_REMOTE_RE.test(remote)) {
+    return finalize({
+      ok: false,
+      stage: 'precheck',
+      vaultDir,
+      remote,
+      blockers: [{ file: '(remote)', rule: 'invalid-remote', detail: 'Invalid Git remote name' }],
+      warnings: [],
+    });
+  }
+
+  lock = acquireSyncLock(vaultDir);
+  if (!lock.acquired) {
+    return finalize({
+      ok: false,
+      stage: 'lock',
+      vaultDir,
+      remote,
+      blockers: [{ file: '(lock)', rule: lock.reason || 'locked', detail: 'Another vault sync is currently running' }],
+      warnings: [],
+    });
+  }
+
+  if (existsSync(join(vaultDir, '.git', 'rebase-merge')) || existsSync(join(vaultDir, '.git', 'rebase-apply'))) {
+    return finalize({
+      ok: false,
+      stage: 'rebase-in-progress',
+      vaultDir,
+      remote,
+      blockers: [{ file: '(rebase)', rule: 'rebase-in-progress', detail: 'A Git rebase is already in progress; resolve or abort it first' }],
+      warnings: [],
+    });
+  }
+
+  let candidateUrls = [];
   try {
-    remoteUrl = runGit(vaultDir, ['remote', 'get-url', remote]).trim();
+    const fetchUrl = runGit(vaultDir, ['remote', 'get-url', '--', remote]).trim();
+    const pushUrlsRaw = runGit(vaultDir, ['remote', 'get-url', '--push', '--all', '--', remote]).trim();
+    candidateUrls = [fetchUrl, ...pushUrlsRaw.split(/\r?\n/)].map((u) => u.trim()).filter(Boolean);
   } catch {
-    return {
+    return finalize({
       ok: false,
       stage: 'precheck',
       vaultDir,
       remote,
       blockers: [{ file: remote, rule: 'missing-remote', detail: `Git remote "${remote}" is not configured` }],
       warnings: [],
-    };
+    });
   }
 
-  if (PUBLIC_HARNESS_REMOTE_RE.test(remoteUrl)) {
-    return {
-      ok: false,
-      stage: 'precheck',
-      vaultDir,
-      remote,
-      blockers: [{ file: remote, rule: 'public-harness-guard', detail: `Refusing to sync private memory vault to public big-harness remote: ${remoteUrl}` }],
-      warnings: [],
-    };
+  for (const url of candidateUrls) {
+    if (PUBLIC_HARNESS_REMOTE_RE.test(normalizeRemoteUrl(url))) {
+      return finalize({
+        ok: false,
+        stage: 'precheck',
+        vaultDir,
+        remote,
+        blockers: [{ file: remote, rule: 'public-harness-guard', detail: `Refusing to sync private memory vault to public big-harness remote: ${redactText(url)}` }],
+        warnings: [],
+      });
+    }
   }
 
   let branch = String(options.branch || '').trim();
@@ -679,6 +967,16 @@ export function syncMemoryVault(options = {}) {
     } catch {
       branch = 'main';
     }
+  }
+  if (!isValidBranchName(branch)) {
+    return finalize({
+      ok: false,
+      stage: 'precheck',
+      vaultDir,
+      remote,
+      blockers: [{ file: '(branch)', rule: 'invalid-branch', detail: 'Invalid Git branch name' }],
+      warnings: [],
+    });
   }
 
   // Gate 2: Hygiene files & workspace untrack
@@ -698,7 +996,7 @@ export function syncMemoryVault(options = {}) {
   // Gate 3: Unresolved merge conflict markers
   const conflictFiles = findConflictMarkers(vaultDir);
   if (conflictFiles.length > 0) {
-    return {
+    return finalize({
       ok: false,
       stage: 'conflict-check',
       vaultDir,
@@ -710,7 +1008,7 @@ export function syncMemoryVault(options = {}) {
         detail: `Unresolved Git conflict markers found in ${file}`,
       })),
       warnings,
-    };
+    });
   }
 
   // Gate 4: Stage + anti-secret/PII audit + auto-unstage on blocker
@@ -718,7 +1016,7 @@ export function syncMemoryVault(options = {}) {
   if (pullOnly) {
     const dirty = runGit(vaultDir, ['status', '--porcelain']).trim();
     if (dirty) {
-      return {
+      return finalize({
         ok: false,
         stage: 'pull-only-dirty',
         vaultDir,
@@ -726,7 +1024,7 @@ export function syncMemoryVault(options = {}) {
         branch,
         blockers: [{ file: '(working-tree)', rule: 'dirty-working-tree', detail: 'Working tree has uncommitted changes; run sync without --pull-only or commit/stash first' }],
         warnings,
-      };
+      });
     }
   } else {
     runGit(vaultDir, ['add', '-A']);
@@ -741,7 +1039,7 @@ export function syncMemoryVault(options = {}) {
       } catch {
         // Best-effort unstage
       }
-      return {
+      return finalize({
         ok: false,
         stage: 'audit',
         vaultDir,
@@ -750,7 +1048,7 @@ export function syncMemoryVault(options = {}) {
         stagedFiles,
         blockers: audit.blockers,
         warnings,
-      };
+      });
     }
 
     if (dryRun) {
@@ -759,7 +1057,7 @@ export function syncMemoryVault(options = {}) {
       } catch {
         // Best-effort unstage
       }
-      return {
+      return finalize({
         ok: true,
         dryRun: true,
         vaultDir,
@@ -773,11 +1071,11 @@ export function syncMemoryVault(options = {}) {
         blockers: [],
         warnings,
         counts: getVaultCounts(vaultDir),
-      };
+      });
     }
   }
 
-  // Gate 5: Commit -> Pull --rebase -> Push
+  // Gate 5: Commit -> Pull --rebase -> Push (only when ahead or new branch)
   let committed = false;
   let commitHash = '';
   if (!pullOnly && stagedFiles.length > 0) {
@@ -794,10 +1092,10 @@ export function syncMemoryVault(options = {}) {
 
   let remoteHasBranch = false;
   try {
-    const lsOut = runGit(vaultDir, ['ls-remote', '--heads', remote, branch], { network: true }).trim();
+    const lsOut = runGit(vaultDir, ['ls-remote', '--heads', '--', remote, branch], { network: true }).trim();
     remoteHasBranch = lsOut.length > 0;
   } catch (err) {
-    return {
+    return finalize({
       ok: false,
       stage: 'remote-check',
       vaultDir,
@@ -808,18 +1106,18 @@ export function syncMemoryVault(options = {}) {
       stagedFiles,
       pulled: false,
       pushed: false,
-      blockers: [{ file: remote, rule: 'remote-unreachable', detail: String(err.stderr || err.message || err).trim() }],
+      blockers: [{ file: remote, rule: 'remote-unreachable', detail: redactText(err.stderr || err.message || err) }],
       warnings,
-    };
+    });
   }
 
   let pulled = false;
   if (remoteHasBranch) {
     try {
-      runGit(vaultDir, ['pull', '--rebase', remote, branch], { network: true });
+      runGit(vaultDir, ['pull', '--rebase', '--', remote, branch], { network: true });
       pulled = true;
     } catch (err) {
-      return {
+      return finalize({
         ok: false,
         stage: 'pull-rebase',
         vaultDir,
@@ -830,22 +1128,43 @@ export function syncMemoryVault(options = {}) {
         stagedFiles,
         pulled: false,
         pushed: false,
-        blockers: [{ file: '(rebase)', rule: 'merge-conflict', detail: String(err.stderr || err.message || err).trim() }],
+        blockers: [{ file: '(rebase)', rule: 'merge-conflict', detail: redactText(err.stderr || err.message || err) }],
         warnings,
-      };
+      });
     }
   }
 
   let pushed = false;
-  if (!noPush && !pullOnly) {
+  const aheadCount = remoteHasBranch ? countLocalAhead(vaultDir, remote, branch) : 1;
+  if (!noPush && !pullOnly && (committed || !remoteHasBranch || aheadCount > 0)) {
+    if (remoteHasBranch && aheadCount > 0) {
+      const rangeAudit = auditVaultRangeDiff(vaultDir, `${remote}/${branch}..HEAD`, { skipOsUser });
+      warnings.push(...rangeAudit.warnings);
+      if (!rangeAudit.ok) {
+        return finalize({
+          ok: false,
+          stage: 'audit-unpushed',
+          vaultDir,
+          remote,
+          branch,
+          committed,
+          commitHash,
+          stagedFiles,
+          pulled,
+          pushed: false,
+          blockers: rangeAudit.blockers,
+          warnings,
+        });
+      }
+    }
     try {
       const pushArgs = remoteHasBranch
-        ? ['push', remote, branch]
-        : ['push', '-u', remote, branch];
+        ? ['push', '--', remote, branch]
+        : ['push', '-u', '--', remote, branch];
       runGit(vaultDir, pushArgs, { network: true });
       pushed = true;
     } catch (err) {
-      return {
+      return finalize({
         ok: false,
         stage: 'push',
         vaultDir,
@@ -856,13 +1175,13 @@ export function syncMemoryVault(options = {}) {
         stagedFiles,
         pulled,
         pushed: false,
-        blockers: [{ file: remote, rule: 'push-failed', detail: String(err.stderr || err.message || err).trim() }],
+        blockers: [{ file: remote, rule: 'push-failed', detail: redactText(err.stderr || err.message || err) }],
         warnings,
-      };
+      });
     }
   }
 
-  return {
+  return finalize({
     ok: true,
     dryRun: false,
     vaultDir,
@@ -876,7 +1195,7 @@ export function syncMemoryVault(options = {}) {
     blockers: [],
     warnings,
     counts: getVaultCounts(vaultDir),
-  };
+  });
 }
 
 function parseFlagValue(argv, flag) {
@@ -935,12 +1254,14 @@ if (isMain) {
     const msg = parseFlagValue(argv, '--message') || parseFlagValue(argv, '-m') || undefined;
     const remote = parseFlagValue(argv, '--remote') || undefined;
     const branch = parseFlagValue(argv, '--branch') || undefined;
+    const logFile = parseFlagValue(argv, '--log-file') || undefined;
     const json = argv.includes('--json');
     const res = syncMemoryVault({
       ...opts,
       remote,
       branch,
       message: msg,
+      logFile,
       dryRun: argv.includes('--dry-run'),
       noPush: argv.includes('--no-push'),
       pullOnly: argv.includes('--pull-only'),

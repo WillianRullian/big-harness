@@ -19,8 +19,9 @@ Default local path (never commit to Git):
 ## When to Recall Memory
 
 At the start of a recurring project or continuation chat:
-1. Run `list` or `search` with the project name to retrieve prior decisions without dumping entire transcripts:
+1. If the vault is a Git repo, pull the latest cross-device notes first (`memory-vault.mjs sync --pull-only`), then run `list` or `search` with the project name to retrieve prior decisions without dumping entire transcripts:
    ```bash
+   node "<skills>/session-memory/scripts/memory-vault.mjs" sync --pull-only
    node "<skills>/session-memory/scripts/memory-vault.mjs" list
    node "<skills>/session-memory/scripts/memory-vault.mjs" search "<project-or-topic>"
    ```
@@ -75,7 +76,9 @@ Built-in safety gates run automatically before every commit/push:
 - Ensures hardened `.gitignore` / `.gitattributes` exist and untracks `.obsidian/workspace*.json`.
 - Aborts on unresolved Git conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) in `.md` files.
 - Audits staged diffs for forbidden files, tokens/keys, personal emails, hardcoded user paths, and OS username—auto-unstaging immediately if any blocker is detected.
-- Commits locally, runs `git pull --rebase` (with OpenSSL backend on Windows), and pushes only when clean.
+- Commits locally, runs `git pull --rebase` (with OpenSSL backend on Windows), and pushes only when ahead/new.
+- The `Stop` hook also runs this automatically in a detached background process (`15 min` cooldown, `60 s` after scaffolding a new session note; disable with `HARNESS_DISABLE_AUTO_MEMORY_SYNC=1`; sanitized JSON log at `~/.gemini/antigravity/scratch/telemetry_state/memory-sync.log`).
+- After saving a milestone or pre-`/compact` note manually, run `memory-vault.mjs sync` so changes propagate promptly across devices.
 
 ## Security Rules
 
