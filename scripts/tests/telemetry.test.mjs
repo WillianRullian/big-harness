@@ -29,6 +29,7 @@ const {
   listMemoryNotes,
   saveSessionNote,
   searchMemoryNotes,
+  syncMemoryVault,
 } = await import(pathToFileURL(MEMORY_VAULT_PATH).href);
 
 function runHook(payload, envOverrides = {}) {
@@ -1074,6 +1075,108 @@ test('backfillSessionMemoryNotes infers task types, preserves existing notes, an
     assert.equal(subHookState.memoryNoteScaffolded, true);
     const notesAfterSub = listMemoryNotes({ memoryDir });
     assert.equal(notesAfterSub.sessions.some((s) => s.name.includes(hookSubConv.slice(0, 8))), false);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('syncMemoryVault syncs two devices via bare remote and blocks leaks, conflicts, and public harness remote', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-sync-test-'));
+  const bareRemote = join(tempRoot, 'memory-remote.git');
+  const deviceA = join(tempRoot, 'device-a');
+  const deviceB = join(tempRoot, 'device-b');
+  const publicGuardVault = join(tempRoot, 'public-guard');
+
+  const initVaultRepo = (dir, remoteUrl) => {
+    initMemoryVault({ memoryDir: dir });
+    execFileSync('git', ['-C', dir, 'init', '-b', 'main'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test User'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', dir, 'config', 'user.email', 'test@users.noreply.github.com'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remoteUrl], { stdio: 'pipe' });
+  };
+
+  try {
+    mkdirSync(bareRemote, { recursive: true });
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareRemote], { stdio: 'pipe' });
+
+    // 1. Device A saves note + local workspace.json -> sync commits & pushes, workspace excluded
+    initVaultRepo(deviceA, bareRemote);
+    saveSessionNote(
+      { sessionId: 'aaaa1111-1111-1111-1111-111111111111', project: 'alpha', taskType: 'code', summary: 'Device A initial note' },
+      { memoryDir: deviceA }
+    );
+    writeFileSync(join(deviceA, '.obsidian', 'workspace.json'), '{"local":true}', 'utf-8');
+
+    const syncA1 = syncMemoryVault({ memoryDir: deviceA, skipOsUser: true, message: 'chore(memory): test device-a' });
+    assert.equal(syncA1.ok, true);
+    assert.equal(syncA1.committed, true);
+    assert.equal(syncA1.pushed, true);
+    const trackedA = execFileSync('git', ['-C', deviceA, 'ls-files'], { encoding: 'utf-8' });
+    assert.equal(trackedA.includes('workspace.json'), false);
+
+    // 2. Device B starts fresh, pulls A, saves B note, syncs -> A pulls B note via pullOnly
+    initVaultRepo(deviceB, bareRemote);
+    const syncBPull = syncMemoryVault({ memoryDir: deviceB, skipOsUser: true, noPush: true });
+    assert.equal(syncBPull.ok, true);
+    // Align cleanly by removing unrelated local starter files if needed: verify note from A arrived
+    const notesB1 = listMemoryNotes({ memoryDir: deviceB });
+    assert.equal(notesB1.sessions.some((s) => s.name.includes('aaaa1111')), true);
+
+    saveSessionNote(
+      { sessionId: 'bbbb2222-2222-2222-2222-222222222222', project: 'beta', taskType: 'docs', summary: 'Device B note' },
+      { memoryDir: deviceB }
+    );
+    const syncB2 = syncMemoryVault({ memoryDir: deviceB, skipOsUser: true });
+    assert.equal(syncB2.ok, true);
+    assert.equal(syncB2.committed, true);
+    assert.equal(syncB2.pushed, true);
+
+    const syncAPull = syncMemoryVault({ memoryDir: deviceA, pullOnly: true, skipOsUser: true });
+    assert.equal(syncAPull.ok, true);
+    assert.equal(syncAPull.pulled, true);
+    assert.equal(syncAPull.pushed, false);
+    const notesA2 = listMemoryNotes({ memoryDir: deviceA });
+    assert.equal(notesA2.sessions.some((s) => s.name.includes('bbbb2222')), true);
+
+    // 3. Leak guard blocks fake token & personal email and auto-unstages everything
+    const leakFile = join(deviceA, 'sessions', '2026-12-28-leak-test.md');
+    const fakeTok = 'ghp' + '_1234567890abcdef1234567890';
+    const fakeMail = 'alice' + '@gmail.com';
+    writeFileSync(leakFile, `---\ntype: session-memory\n---\n${fakeTok}\n${fakeMail}\n`, 'utf-8');
+    const syncLeak = syncMemoryVault({ memoryDir: deviceA, skipOsUser: true });
+    assert.equal(syncLeak.ok, false);
+    assert.equal(syncLeak.stage, 'audit');
+    assert.equal(syncLeak.blockers.length >= 2, true);
+    const stagedAfterLeak = execFileSync('git', ['-C', deviceA, 'diff', '--cached', '--name-only'], { encoding: 'utf-8' }).trim();
+    assert.equal(stagedAfterLeak, '');
+    rmSync(leakFile, { force: true });
+
+    // 4. Conflict-marker guard aborts sync
+    const conflictFile = join(deviceA, 'sessions', '2026-12-28-conflict-test.md');
+    writeFileSync(conflictFile, '<<<<<<< HEAD\nfoo\n=======\nbar\n>>>>>>> origin/main\n', 'utf-8');
+    const syncConflict = syncMemoryVault({ memoryDir: deviceA, skipOsUser: true });
+    assert.equal(syncConflict.ok, false);
+    assert.equal(syncConflict.stage, 'conflict-check');
+    rmSync(conflictFile, { force: true });
+
+    // 5. Public big-harness remote guard
+    initVaultRepo(publicGuardVault, 'https://github.com/example/big-harness.git');
+    const syncPub = syncMemoryVault({ memoryDir: publicGuardVault, skipOsUser: true });
+    assert.equal(syncPub.ok, false);
+    assert.equal(syncPub.blockers[0].rule, 'public-harness-guard');
+
+    // 6. Dry-run leaves repo untouched & unstaged
+    const dryFile = join(deviceA, 'sessions', '2026-12-28-dry-note.md');
+    writeFileSync(dryFile, '---\ntype: session-memory\n---\nClean dry-run note\n', 'utf-8');
+    const syncDry = syncMemoryVault({ memoryDir: deviceA, dryRun: true, skipOsUser: true });
+    assert.equal(syncDry.ok, true);
+    assert.equal(syncDry.dryRun, true);
+    assert.equal(syncDry.committed, false);
+    assert.equal(syncDry.pushed, false);
+    assert.equal(syncDry.stagedFiles.some((f) => f.includes('2026-12-28-dry-note.md')), true);
+    const stagedAfterDry = execFileSync('git', ['-C', deviceA, 'diff', '--cached', '--name-only'], { encoding: 'utf-8' }).trim();
+    assert.equal(stagedAfterDry, '');
+    rmSync(dryFile, { force: true });
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
