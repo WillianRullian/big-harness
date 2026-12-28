@@ -581,6 +581,7 @@ function runGit(vaultDir, args, options = {}) {
     timeout: options.network ? 60_000 : 30_000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
   });
 }
 
