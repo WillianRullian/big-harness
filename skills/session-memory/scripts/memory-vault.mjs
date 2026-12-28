@@ -1,9 +1,42 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { homedir, userInfo } from 'node:os';
+import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const VAULT_SUBDIRS = ['sessions', 'projects', 'lessons', 'reports', 'templates', 'assets', '.obsidian'];
+
+const VAULT_GITIGNORE = `# Obsidian local UI state & cache
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/cache
+.trash/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+
+# Never allow secrets, credentials, or raw transcripts in vault
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*secret*
+*credential*
+*token*.json
+transcript*.jsonl
+telemetry_state/
+`;
+
+const VAULT_GITATTRIBUTES = `* text=auto eol=lf\n`;
+
+const VAULT_FORBIDDEN_FILE_RE = /(^|[\\/])(\.env(\..+)?|telemetry_state(\.json|[\\/].*)?|transcript.*\.jsonl|id_rsa|workspace(-mobile)?\.json|.*\.(pem|key|p12|pfx|dump))$/i;
+const PUBLIC_HARNESS_REMOTE_RE = /[/:]big-harness(\.git)?$/i;
+const CONFLICT_MARKER_RE = /^(<{7}|={7}|>{7})( |$)/m;
 
 const ALLOWED_TASK_TYPES = new Set(['code', 'docs', 'creative-media', 'research', 'refactor']);
 const ALLOWED_OUTCOMES = new Set(['completed', 'partial', 'blocked', 'abandoned']);
@@ -463,6 +496,389 @@ export function searchMemoryNotes(query, options = {}) {
   return matches;
 }
 
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildVaultSecretPatterns(skipOsUser = false) {
+  const patterns = [
+    { re: new RegExp('\\b' + 'gho' + '_[A-Za-z0-9_]{10,}\\b'), label: 'GitHub OAuth token' },
+    { re: new RegExp('\\b' + 'ghp' + '_[A-Za-z0-9_]{10,}\\b'), label: 'GitHub PAT' },
+    { re: new RegExp('\\b' + 'github_pat' + '_[A-Za-z0-9_]{10,}\\b'), label: 'GitHub fine-grained PAT' },
+    { re: new RegExp('\\b' + 'sk' + '-[A-Za-z0-9]{16,}\\b'), label: 'API secret key' },
+    { re: new RegExp('\\b' + 'AIza' + '[0-9A-Za-z_-]{20,}\\b'), label: 'Google API key' },
+    { re: new RegExp('\\b' + 'AKIA' + '[0-9A-Z]{16}\\b'), label: 'AWS access key' },
+    { re: new RegExp('-----BEGIN ' + '(?:RSA |EC |OPENSSH )?PRIVATE KEY-----'), label: 'PEM private key' },
+    { re: new RegExp('[A-Za-z]:\\\\' + 'Users\\\\[A-Za-z0-9._-]+', 'i'), label: 'hardcoded Windows user path' },
+    { re: new RegExp('/' + 'Users/[A-Za-z0-9._-]+'), label: 'hardcoded macOS user path' },
+    { re: new RegExp('/' + 'home/[A-Za-z0-9._-]+'), label: 'hardcoded Linux user path' },
+    {
+      re: new RegExp('\\b[A-Za-z0-9._%+-]+@' + '(gmail|hotmail|outlook|live|yahoo|icloud|proton|protonmail)\\.[a-z]{2,}\\b', 'i'),
+      label: 'personal email address',
+    },
+  ];
+  if (!skipOsUser) {
+    try {
+      const osUser = String(userInfo().username || '').trim();
+      if (osUser.length >= 3) {
+        patterns.unshift({
+          re: new RegExp(`\\b${escapeRegex(osUser)}\\b`, 'i'),
+          label: 'OS username',
+        });
+      }
+    } catch {
+      // Ignore if OS username cannot be resolved
+    }
+  }
+  return patterns;
+}
+
+function runGit(vaultDir, args, options = {}) {
+  const netPrefix = options.network && process.platform === 'win32'
+    ? ['-c', 'http.sslBackend=openssl']
+    : [];
+  return execFileSync('git', ['-C', vaultDir, ...netPrefix, ...args], {
+    encoding: 'utf-8',
+    maxBuffer: 20 * 1024 * 1024,
+    stdio: options.ignoreStderr ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function findConflictMarkers(vaultDir) {
+  const hits = [];
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === '.trash') continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        try {
+          const text = readFileSync(full, 'utf-8');
+          if (CONFLICT_MARKER_RE.test(text)) {
+            hits.push(relative(vaultDir, full).replace(/\\/g, '/'));
+          }
+        } catch {
+          // Ignore unreadable files
+        }
+      }
+    }
+  };
+  walk(vaultDir);
+  return hits;
+}
+
+export function auditVaultStagedDiff(vaultDir, options = {}) {
+  const absVault = resolve(vaultDir);
+  const diffText = runGit(absVault, ['diff', '--cached', '--unified=0']);
+  const patterns = buildVaultSecretPatterns(Boolean(options.skipOsUser));
+
+  const blockers = [];
+  const warnings = [];
+  const files = new Set();
+  let addedLinesCount = 0;
+  let currentFile = '';
+
+  for (const line of String(diffText || '').split(/\r?\n/)) {
+    const fileMatch = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    if (fileMatch) {
+      currentFile = fileMatch[2];
+      files.add(currentFile);
+      if (VAULT_FORBIDDEN_FILE_RE.test(currentFile) || VAULT_FORBIDDEN_FILE_RE.test(basename(currentFile))) {
+        blockers.push({ file: currentFile, rule: 'forbidden-file', detail: `Forbidden file staged in vault: ${currentFile}` });
+      }
+      continue;
+    }
+    if (line.startsWith('+++ ') || line.startsWith('--- ')) continue;
+    if (!line.startsWith('+')) continue;
+
+    addedLinesCount += 1;
+    const added = line.slice(1);
+    for (const { re, label } of patterns) {
+      if (re.test(added)) {
+        blockers.push({ file: currentFile || '(diff)', rule: 'secret-or-pii', detail: `Detected ${label} in added line` });
+      }
+    }
+  }
+
+  return {
+    ok: blockers.length === 0,
+    filesCount: files.size,
+    addedLinesCount,
+    blockers,
+    warnings,
+  };
+}
+
+function getVaultCounts(vaultDir) {
+  const listed = listMemoryNotes({ memoryDir: vaultDir });
+  return {
+    sessions: listed.sessions.length,
+    projects: listed.projects.length,
+    lessons: listed.lessons.length,
+    reports: listed.reports.length,
+  };
+}
+
+export function syncMemoryVault(options = {}) {
+  const vaultDir = resolveMemoryVaultDir(options);
+  const remote = String(options.remote || 'origin').trim() || 'origin';
+  const dryRun = Boolean(options.dryRun);
+  const noPush = Boolean(options.noPush);
+  const pullOnly = Boolean(options.pullOnly);
+  const skipOsUser = Boolean(options.skipOsUser);
+
+  // Gate 1: Git repository & private remote guard
+  if (!existsSync(join(vaultDir, '.git'))) {
+    return {
+      ok: false,
+      stage: 'precheck',
+      vaultDir,
+      remote,
+      blockers: [{ file: vaultDir, rule: 'not-git-repo', detail: `Vault is not a Git repository: ${vaultDir}` }],
+      warnings: [],
+    };
+  }
+
+  let remoteUrl = '';
+  try {
+    remoteUrl = runGit(vaultDir, ['remote', 'get-url', remote]).trim();
+  } catch {
+    return {
+      ok: false,
+      stage: 'precheck',
+      vaultDir,
+      remote,
+      blockers: [{ file: remote, rule: 'missing-remote', detail: `Git remote "${remote}" is not configured` }],
+      warnings: [],
+    };
+  }
+
+  if (PUBLIC_HARNESS_REMOTE_RE.test(remoteUrl)) {
+    return {
+      ok: false,
+      stage: 'precheck',
+      vaultDir,
+      remote,
+      blockers: [{ file: remote, rule: 'public-harness-guard', detail: `Refusing to sync private memory vault to public big-harness remote: ${remoteUrl}` }],
+      warnings: [],
+    };
+  }
+
+  let branch = String(options.branch || '').trim();
+  if (!branch) {
+    try {
+      const detected = runGit(vaultDir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+      branch = detected && detected !== 'HEAD' ? detected : 'main';
+    } catch {
+      branch = 'main';
+    }
+  }
+
+  // Gate 2: Hygiene files & workspace untrack
+  const warnings = [];
+  if (!dryRun) {
+    writeIfMissing(join(vaultDir, '.gitignore'), VAULT_GITIGNORE);
+    writeIfMissing(join(vaultDir, '.gitattributes'), VAULT_GITATTRIBUTES);
+    if (!pullOnly) {
+      try {
+        runGit(vaultDir, ['rm', '--cached', '--ignore-unmatch', '--quiet', '.obsidian/workspace.json', '.obsidian/workspace-mobile.json']);
+      } catch {
+        // Ignore if index is empty or files are not tracked
+      }
+    }
+  }
+
+  // Gate 3: Unresolved merge conflict markers
+  const conflictFiles = findConflictMarkers(vaultDir);
+  if (conflictFiles.length > 0) {
+    return {
+      ok: false,
+      stage: 'conflict-check',
+      vaultDir,
+      remote,
+      branch,
+      blockers: conflictFiles.map((file) => ({
+        file,
+        rule: 'conflict-marker',
+        detail: `Unresolved Git conflict markers found in ${file}`,
+      })),
+      warnings,
+    };
+  }
+
+  // Gate 4: Stage + anti-secret/PII audit + auto-unstage on blocker
+  let stagedFiles = [];
+  if (pullOnly) {
+    const dirty = runGit(vaultDir, ['status', '--porcelain']).trim();
+    if (dirty) {
+      return {
+        ok: false,
+        stage: 'pull-only-dirty',
+        vaultDir,
+        remote,
+        branch,
+        blockers: [{ file: '(working-tree)', rule: 'dirty-working-tree', detail: 'Working tree has uncommitted changes; run sync without --pull-only or commit/stash first' }],
+        warnings,
+      };
+    }
+  } else {
+    runGit(vaultDir, ['add', '-A']);
+    const stagedRaw = runGit(vaultDir, ['diff', '--cached', '--name-only']).trim();
+    stagedFiles = stagedRaw ? stagedRaw.split(/\r?\n/).filter(Boolean) : [];
+
+    const audit = auditVaultStagedDiff(vaultDir, { skipOsUser });
+    warnings.push(...audit.warnings);
+    if (!audit.ok) {
+      try {
+        runGit(vaultDir, ['reset', '--quiet']);
+      } catch {
+        // Best-effort unstage
+      }
+      return {
+        ok: false,
+        stage: 'audit',
+        vaultDir,
+        remote,
+        branch,
+        stagedFiles,
+        blockers: audit.blockers,
+        warnings,
+      };
+    }
+
+    if (dryRun) {
+      try {
+        runGit(vaultDir, ['reset', '--quiet']);
+      } catch {
+        // Best-effort unstage
+      }
+      return {
+        ok: true,
+        dryRun: true,
+        vaultDir,
+        remote,
+        branch,
+        stagedFiles,
+        committed: false,
+        commitHash: '',
+        pulled: false,
+        pushed: false,
+        blockers: [],
+        warnings,
+        counts: getVaultCounts(vaultDir),
+      };
+    }
+  }
+
+  // Gate 5: Commit -> Pull --rebase -> Push
+  let committed = false;
+  let commitHash = '';
+  if (!pullOnly && stagedFiles.length > 0) {
+    const commitMsg = String(options.message || '').trim()
+      || `chore(memory): sync session notes (${formatDateYmd()})`;
+    runGit(vaultDir, ['commit', '-m', commitMsg]);
+    committed = true;
+    try {
+      commitHash = runGit(vaultDir, ['rev-parse', '--short', 'HEAD']).trim();
+    } catch {
+      commitHash = '';
+    }
+  }
+
+  let remoteHasBranch = false;
+  try {
+    const lsOut = runGit(vaultDir, ['ls-remote', '--heads', remote, branch], { network: true }).trim();
+    remoteHasBranch = lsOut.length > 0;
+  } catch (err) {
+    return {
+      ok: false,
+      stage: 'remote-check',
+      vaultDir,
+      remote,
+      branch,
+      committed,
+      commitHash,
+      stagedFiles,
+      pulled: false,
+      pushed: false,
+      blockers: [{ file: remote, rule: 'remote-unreachable', detail: String(err.stderr || err.message || err).trim() }],
+      warnings,
+    };
+  }
+
+  let pulled = false;
+  if (remoteHasBranch) {
+    try {
+      runGit(vaultDir, ['pull', '--rebase', remote, branch], { network: true });
+      pulled = true;
+    } catch (err) {
+      return {
+        ok: false,
+        stage: 'pull-rebase',
+        vaultDir,
+        remote,
+        branch,
+        committed,
+        commitHash,
+        stagedFiles,
+        pulled: false,
+        pushed: false,
+        blockers: [{ file: '(rebase)', rule: 'merge-conflict', detail: String(err.stderr || err.message || err).trim() }],
+        warnings,
+      };
+    }
+  }
+
+  let pushed = false;
+  if (!noPush && !pullOnly) {
+    try {
+      const pushArgs = remoteHasBranch
+        ? ['push', remote, branch]
+        : ['push', '-u', remote, branch];
+      runGit(vaultDir, pushArgs, { network: true });
+      pushed = true;
+    } catch (err) {
+      return {
+        ok: false,
+        stage: 'push',
+        vaultDir,
+        remote,
+        branch,
+        committed,
+        commitHash,
+        stagedFiles,
+        pulled,
+        pushed: false,
+        blockers: [{ file: remote, rule: 'push-failed', detail: String(err.stderr || err.message || err).trim() }],
+        warnings,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun: false,
+    vaultDir,
+    remote,
+    branch,
+    committed,
+    commitHash,
+    stagedFiles,
+    pulled,
+    pushed,
+    blockers: [],
+    warnings,
+    counts: getVaultCounts(vaultDir),
+  };
+}
+
 function parseFlagValue(argv, flag) {
   const idx = argv.indexOf(flag);
   if (idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith('--')) {
@@ -515,8 +931,41 @@ if (isMain) {
     console.log(`- projects: ${listed.projects.length}`);
     console.log(`- lessons : ${listed.lessons.length}`);
     console.log(`- reports : ${listed.reports.length}`);
+  } else if (cmd === 'sync') {
+    const msg = parseFlagValue(argv, '--message') || parseFlagValue(argv, '-m') || undefined;
+    const remote = parseFlagValue(argv, '--remote') || undefined;
+    const branch = parseFlagValue(argv, '--branch') || undefined;
+    const json = argv.includes('--json');
+    const res = syncMemoryVault({
+      ...opts,
+      remote,
+      branch,
+      message: msg,
+      dryRun: argv.includes('--dry-run'),
+      noPush: argv.includes('--no-push'),
+      pullOnly: argv.includes('--pull-only'),
+      skipOsUser: argv.includes('--skip-os-user'),
+    });
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+      process.exit(res.ok ? 0 : 1);
+    }
+    if (!res.ok) {
+      console.error(`[BLOCKED] Vault sync stopped at stage="${res.stage}" (${res.blockers.length} blocker(s))`);
+      for (const b of res.blockers) console.error(`  - [${b.rule}] ${b.file}: ${b.detail}`);
+      process.exit(1);
+    }
+    const mode = res.dryRun ? 'dry-run' : 'synced';
+    console.log(`[OK] Obsidian memory vault ${mode} (${res.remote}/${res.branch})`);
+    console.log(`  - Staged    : ${res.stagedFiles.length} file(s)`);
+    console.log(`  - Committed : ${res.committed ? res.commitHash || 'yes' : 'no'}`);
+    console.log(`  - Pulled    : ${res.pulled ? 'yes' : 'no'}`);
+    console.log(`  - Pushed    : ${res.pushed ? 'yes' : 'no'}`);
+    if (res.counts) {
+      console.log(`  - Totals    : ${res.counts.sessions} sessions, ${res.counts.projects} projects, ${res.counts.lessons} lessons, ${res.counts.reports} reports`);
+    }
   } else {
-    console.error(`Unknown command: ${cmd}. Use: init | save-session | list | search`);
+    console.error(`Unknown command: ${cmd}. Use: init | save-session | list | search | sync`);
     process.exit(1);
   }
 }

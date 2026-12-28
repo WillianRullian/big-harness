@@ -59,6 +59,24 @@ node "<skills>/session-memory/scripts/memory-vault.mjs" save-session \
 | `real_frictions` | Free text list | Surfaced directly in Agent Monitor report Section 4 |
 | `harness_lessons` | Free text list | Surfaced directly in Agent Monitor report Section 4 |
 
+## Syncing Across Devices (Private Git Repo)
+
+To sync `harness_memory` across multiple machines without paid cloud sync, initialize a **separate private** Git repository inside the vault and run:
+
+```bash
+node "<skills>/session-memory/scripts/memory-vault.mjs" sync
+node "<skills>/session-memory/scripts/memory-vault.mjs" sync --dry-run
+node "<skills>/session-memory/scripts/memory-vault.mjs" sync --pull-only
+node "<skills>/session-memory/scripts/memory-vault.mjs" sync --no-push -m "chore(memory): milestone notes"
+```
+
+Built-in safety gates run automatically before every commit/push:
+- Blocks syncing to any public `big-harness` remote URL (`public-harness-guard`).
+- Ensures hardened `.gitignore` / `.gitattributes` exist and untracks `.obsidian/workspace*.json`.
+- Aborts on unresolved Git conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) in `.md` files.
+- Audits staged diffs for forbidden files, tokens/keys, personal emails, hardcoded user paths, and OS username—auto-unstaging immediately if any blocker is detected.
+- Commits locally, runs `git pull --rebase` (with OpenSSL backend on Windows), and pushes only when clean.
+
 ## Security Rules
 
 - NEVER store API keys, tokens, passwords, `.env` values, raw private prompts, or personal emails in vault notes.
