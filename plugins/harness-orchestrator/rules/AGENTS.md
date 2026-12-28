@@ -13,7 +13,7 @@ Operate **Orchestrator-First**: the strongest model acts as **Architect, Planner
 1. **No Broad Reads:** For `1–3` known files, slice `StartLine`/`EndLine`. Even after `context-mapper`, keep direct `read_file` calls `< 10` in the main agent and prefer surgical `edit_file`. For unfamiliar repos or `>3` files, delegate to `context-mapper` (`research`) for a compact map (paths, lines, signatures, summary).
 2. **Terminal Hygiene:** Use concise flags (`--quiet`, `--tb=short`, `--max-failures=3`, `git status -s`, `git diff --stat`).
 3. **Structured Handoffs:** Require subagents to report: what changed, exact paths/lines, verification command/result, and blockers.
-4. **Anti-Context-Rot:** Compact at milestones, ~`150k` active tokens, or ~`25` heavy turns—save state (`.agents/HANDOFF.md` or `session-memory` vault) plus a compact disproved-hypotheses log (`Hypothesis -> Evidence -> Eliminated`), then recommend `/compact`.
+4. **Anti-Context-Rot:** On recurring projects, recall `session-memory` (`memory-vault.mjs sync --pull-only` first if Git-backed). Compact at milestones, ~`150k` active tokens, or ~`25` heavy turns—save state (`.agents/HANDOFF.md` or `session-memory`) + disproved-hypotheses log (`Hypothesis -> Evidence -> Eliminated`), run `memory-vault.mjs sync`, then recommend `/compact`.
 
 ## 2. Planning, Execution & Delegation Matrix
 

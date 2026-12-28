@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const STATE_DIR = process.env.HARNESS_TELEMETRY_DIR
   || join(homedir(), '.gemini', 'antigravity', 'scratch', 'telemetry_state');
@@ -264,6 +265,7 @@ async function updateTelemetry(payload) {
     prev.status = 'IDLE';
     prev.currentTool = '';
     prev.terminationReason = String(payload.terminationReason || '');
+    let justScaffolded = false;
     if (
       !prev.memoryNoteScaffolded
       && Number(prev.invocationNum || 0) >= 5
@@ -272,11 +274,35 @@ async function updateTelemetry(payload) {
       try {
         const { autoScaffoldSessionFromHook } = await import('../sidecars/agent_monitor/report_engine.mjs');
         const res = autoScaffoldSessionFromHook(convId, prev);
-        if (res?.ok || res?.reason === 'not_root_session') {
+        if (res?.reason === 'not_root_session') {
           prev.memoryNoteScaffolded = true;
+          prev.isRootSession = false;
+        } else if (res?.ok) {
+          prev.memoryNoteScaffolded = true;
+          prev.isRootSession = true;
+          justScaffolded = Boolean(res?.created);
         }
       } catch {
         // Never fail the Stop hook if memory vault scaffolding fails
+      }
+    }
+    if (
+      process.env.HARNESS_DISABLE_AUTO_MEMORY !== '1'
+      && process.env.HARNESS_DISABLE_AUTO_MEMORY_SYNC !== '1'
+      && !prev.parentConversationId
+      && prev.isRootSession !== false
+      && (justScaffolded || Number(prev.invocationNum || 0) >= 5)
+    ) {
+      try {
+        const repoVaultScript = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'skills', 'session-memory', 'scripts', 'memory-vault.mjs');
+        const globalVaultScript = join(homedir(), '.gemini', 'config', 'skills', 'session-memory', 'scripts', 'memory-vault.mjs');
+        const vaultScript = existsSync(repoVaultScript) ? repoVaultScript : globalVaultScript;
+        if (existsSync(vaultScript)) {
+          const { triggerBackgroundMemorySync } = await import(pathToFileURL(vaultScript).href);
+          triggerBackgroundMemorySync({ stateDir: STATE_DIR, forceShortCooldown: justScaffolded });
+        }
+      } catch {
+        // Never fail the Stop hook if background vault sync fails
       }
     }
   }
