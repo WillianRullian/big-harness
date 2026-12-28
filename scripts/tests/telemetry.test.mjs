@@ -30,6 +30,7 @@ const {
   saveSessionNote,
   searchMemoryNotes,
   syncMemoryVault,
+  triggerBackgroundMemorySync,
 } = await import(pathToFileURL(MEMORY_VAULT_PATH).href);
 
 function runHook(payload, envOverrides = {}) {
@@ -1159,11 +1160,31 @@ test('syncMemoryVault syncs two devices via bare remote and blocks leaks, confli
     assert.equal(syncConflict.stage, 'conflict-check');
     rmSync(conflictFile, { force: true });
 
-    // 5. Public big-harness remote guard
-    initVaultRepo(publicGuardVault, 'https://github.com/example/big-harness.git');
+    // 5. Public big-harness remote guard (including pushurl override & trailing slash)
+    initVaultRepo(publicGuardVault, 'https://github.com/example/private-memory.git');
+    execFileSync('git', ['-C', publicGuardVault, 'remote', 'set-url', '--push', 'origin', 'https://github.com/example/big-harness/'], { stdio: 'pipe' });
     const syncPub = syncMemoryVault({ memoryDir: publicGuardVault, skipOsUser: true });
     assert.equal(syncPub.ok, false);
     assert.equal(syncPub.blockers[0].rule, 'public-harness-guard');
+
+    // 5b. Invalid remote/branch flag injection rejected
+    const badRemote = syncMemoryVault({ memoryDir: deviceA, remote: '-u', skipOsUser: true });
+    assert.equal(badRemote.ok, false);
+    assert.equal(badRemote.blockers[0].rule, 'invalid-remote');
+
+    const badBranch = syncMemoryVault({ memoryDir: deviceA, branch: '--all', skipOsUser: true });
+    assert.equal(badBranch.ok, false);
+    assert.equal(badBranch.blockers[0].rule, 'invalid-branch');
+
+    // 5c. Non-ASCII forbidden filename caught despite core.quotepath even if force-staged
+    const nonAsciiForbidden = join(deviceA, 'sessions', 'café.env');
+    writeFileSync(nonAsciiForbidden, 'FOO=bar\n', 'utf-8');
+    execFileSync('git', ['-C', deviceA, 'add', '-f', 'sessions/café.env'], { stdio: 'pipe' });
+    const syncNonAscii = syncMemoryVault({ memoryDir: deviceA, skipOsUser: true });
+    assert.equal(syncNonAscii.ok, false);
+    assert.equal(syncNonAscii.stage, 'audit');
+    assert.equal(syncNonAscii.blockers.some((b) => b.rule === 'forbidden-file'), true);
+    rmSync(nonAsciiForbidden, { force: true });
 
     // 6. Dry-run leaves repo untouched & unstaged
     const dryFile = join(deviceA, 'sessions', '2026-12-28-dry-note.md');
@@ -1177,6 +1198,108 @@ test('syncMemoryVault syncs two devices via bare remote and blocks leaks, confli
     const stagedAfterDry = execFileSync('git', ['-C', deviceA, 'diff', '--cached', '--name-only'], { encoding: 'utf-8' }).trim();
     assert.equal(stagedAfterDry, '');
     rmSync(dryFile, { force: true });
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('triggerBackgroundMemorySync enforces cooldown, writes sanitized log, and fires from Stop hook', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bh-autosync-test-'));
+  const vaultNoGit = join(tempRoot, 'vault-nogit');
+  const vaultDir = join(tempRoot, 'vault-git');
+  const stateDir = join(tempRoot, 'state');
+  const appDataDir = join(tempRoot, 'antigravity');
+  const hookConv = '99999999-8888-7777-6666-555555555555';
+  const tp = join(appDataDir, 'brain', hookConv, '.system_generated', 'logs', 'transcript.jsonl');
+
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    initMemoryVault({ memoryDir: vaultNoGit });
+
+    // 1. Non-git vault is skipped safely
+    const noGitRes = triggerBackgroundMemorySync({ memoryDir: vaultNoGit, stateDir, dryRun: true });
+    assert.equal(noGitRes.triggered, false);
+    assert.equal(noGitRes.reason, 'not_git_repo');
+
+    // 2. Disabled via env var
+    initMemoryVault({ memoryDir: vaultDir });
+    execFileSync('git', ['-C', vaultDir, 'init', '-b', 'main'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', vaultDir, 'remote', 'add', 'origin', 'https://github.com/example/private-memory.git'], { stdio: 'pipe' });
+    const oldDisable = process.env.HARNESS_DISABLE_AUTO_MEMORY_SYNC;
+    process.env.HARNESS_DISABLE_AUTO_MEMORY_SYNC = '1';
+    try {
+      const disRes = triggerBackgroundMemorySync({ memoryDir: vaultDir, stateDir, dryRun: true });
+      assert.equal(disRes.triggered, false);
+      assert.equal(disRes.reason, 'disabled');
+    } finally {
+      if (oldDisable === undefined) delete process.env.HARNESS_DISABLE_AUTO_MEMORY_SYNC;
+      else process.env.HARNESS_DISABLE_AUTO_MEMORY_SYNC = oldDisable;
+    }
+
+    // 3. Triggers detached dry-run sync, enforces cooldown, and writes JSON log line
+    const t0 = Date.parse('2026-12-28T05:00:00.000Z');
+    const first = triggerBackgroundMemorySync({
+      memoryDir: vaultDir,
+      stateDir,
+      dryRun: true,
+      skipOsUser: true,
+      cooldownMs: 60_000,
+      nowMs: t0,
+    });
+    assert.equal(first.triggered, true);
+    assert.equal(existsSync(first.stateFile), true);
+
+    const second = triggerBackgroundMemorySync({
+      memoryDir: vaultDir,
+      stateDir,
+      dryRun: true,
+      skipOsUser: true,
+      cooldownMs: 60_000,
+      nowMs: t0 + 10_000,
+    });
+    assert.equal(second.triggered, false);
+    assert.equal(second.reason, 'cooldown');
+
+    // Poll briefly for detached child to append log entry
+    let logLine = '';
+    for (let i = 0; i < 40; i++) {
+      if (existsSync(first.logFile)) {
+        const raw = readFileSync(first.logFile, 'utf-8').trim();
+        if (raw) {
+          logLine = raw.split(/\r?\n/)[0];
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(logLine, 'expected background sync to append a log line');
+    const parsed = JSON.parse(logLine);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.dryRun, true);
+
+    // 4. Stop hook triggers background sync without blocking { decision: 'allow' }
+    const hookStateDir = join(tempRoot, 'hook-state');
+    mkdirSync(hookStateDir, { recursive: true });
+    writeJsonl(tp, [
+      { step_index: 1, type: 'USER_INPUT', created_at: '2026-12-28T05:00:00.000Z', content: 'test auto sync' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: '2026-12-28T05:00:02.000Z', model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 200, output_tokens: 50, tool_calls: [] },
+    ]);
+    const hookRes = await runHook({
+      conversationId: hookConv,
+      hookEventName: 'Stop',
+      invocationNum: 5,
+      transcriptPath: tp,
+      terminationReason: 'end_turn',
+    }, {
+      HARNESS_TELEMETRY_DIR: hookStateDir,
+      HARNESS_MEMORY_DIR: vaultDir,
+      HARNESS_MEMORY_SYNC_DRY_RUN: '1',
+      HARNESS_MEMORY_SYNC_SKIP_OS_USER: '1',
+      HARNESS_MEMORY_SYNC_COOLDOWN_MS: '60000',
+    });
+    assert.equal(hookRes.code, 0);
+    assert.deepEqual(JSON.parse(hookRes.stdout), { decision: 'allow' });
+    assert.equal(existsSync(join(hookStateDir, 'memory-sync-state.json')), true);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
